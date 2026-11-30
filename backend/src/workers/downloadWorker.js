@@ -9,6 +9,7 @@ const { connection } = require('../config/redis');
 const { QUEUE_NAME } = require('../queues/downloadQueue');
 const { ensureStorage } = require('../services/storageService');
 const downloadService = require('../services/downloadService');
+const hlsDownloadService = require('../services/hls/hlsDownloadService');
 const activeJobs = require('../services/activeJobs');
 
 if (env.allowPrivateTargets && env.nodeEnv === 'production') {
@@ -25,11 +26,25 @@ const worker = new Worker(
   QUEUE_NAME,
   async (bullJob) => {
     const { dbJobId, userId, url, resumeFrom, partialStoredName, knownTotal } = bullJob.data;
-    const job = { id: dbJobId, user_id: userId, url, resumeFrom, partialStoredName, knownTotal };
+    const isHls = bullJob.data.kind === 'hls';
+    const job = isHls
+      ? {
+          id: dbJobId,
+          user_id: userId,
+          url,
+          audioUrl: bullJob.data.audioUrl,
+          title: bullJob.data.title,
+          pageUrl: bullJob.data.pageUrl,
+          headers: bullJob.data.headers,
+          cookie: bullJob.data.cookie,
+        }
+      : { id: dbJobId, user_id: userId, url, resumeFrom, partialStoredName, knownTotal };
     const reporter = { progress: (snapshot) => bullJob.updateProgress(snapshot) };
 
     try {
-      return await downloadService.run(job, reporter);
+      const result = isHls ? await hlsDownloadService.run(job, reporter) : await downloadService.run(job, reporter);
+      if (isHls) await forgetSecrets(bullJob);
+      return result;
     } catch (err) {
       if (err?.paused) {
         // downloadService already wrote the 'paused' DB row and reported it -
@@ -67,6 +82,14 @@ const worker = new Worker(
 
       await bullJob.updateProgress({ id: dbJobId, user_id: userId, status, error: message }).catch(() => {});
 
+      if (!willRetry && isHls) {
+        // No attempt is coming back for this stream: drop its finished pieces,
+        // and its cookie/headers, which BullMQ would otherwise keep in Redis
+        // with the failed job for days.
+        await hlsDownloadService.cleanup(dbJobId).catch(() => {});
+        await forgetSecrets(bullJob);
+      }
+
       if (!willRetry) {
         // Tell BullMQ not to retry: we already decided (cancelled, non-retryable,
         // or genuinely out of attempts) and wrote the final DB status ourselves.
@@ -82,6 +105,14 @@ const worker = new Worker(
   },
   { connection, concurrency: env.queue.maxConcurrentGlobal }
 );
+
+// A stream's cookie and page headers are only needed while it can still run.
+// BullMQ keeps finished jobs' data around (removeOnComplete/removeOnFail), so
+// wipe them as soon as the job is over for good.
+async function forgetSecrets(bullJob) {
+  if (!bullJob.data.cookie && !bullJob.data.headers) return;
+  await bullJob.updateData({ ...bullJob.data, cookie: null, headers: null }).catch(() => {});
+}
 
 worker.on('error', (err) => console.error('Worker error:', err.message));
 worker.on('completed', (bullJob) => console.log(`Job ${bullJob.data.dbJobId} done`));

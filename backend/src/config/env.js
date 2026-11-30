@@ -74,6 +74,15 @@ module.exports = {
     pausedExpiryMs: num(process.env.PAUSED_EXPIRY_MS, 0) || 24 * 60 * 60 * 1000,
   },
 
+  // HLS streams (sent from AJBrowser): pieces are fetched in parallel, then
+  // FFmpeg turns the joined result into an .mp4 (and merges a separate sound
+  // track). FFmpeg only ever reads local files - it never touches the network.
+  hls: {
+    ffmpegPath: process.env.FFMPEG_PATH || 'ffmpeg',
+    segmentConcurrency: Math.min(num(process.env.HLS_SEGMENT_CONCURRENCY, 4) || 4, 16),
+    segmentAttempts: num(process.env.HLS_SEGMENT_ATTEMPTS, 3) || 3,
+  },
+
   // Allow downloads from private/loopback addresses (development only).
   allowPrivateTargets: process.env.ALLOW_PRIVATE_TARGETS === 'true',
 };

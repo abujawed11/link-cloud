@@ -466,4 +466,4 @@ async function run(job, reporter = { progress() {} }) {
   }
 }
 
-module.exports = { run, updateJob, userUsageBytes, pickFilename };
+module.exports = { run, updateJob, userUsageBytes, assertCanStore, pickFilename };

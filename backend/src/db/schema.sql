@@ -24,7 +24,11 @@ CREATE TABLE IF NOT EXISTS files (
 CREATE TABLE IF NOT EXISTS jobs (
   id INT UNSIGNED AUTO_INCREMENT PRIMARY KEY,
   user_id INT UNSIGNED NOT NULL,
+  -- 'http': a single file. 'hls': a stream sent from AJBrowser (see migrations/002_hls_jobs.sql).
+  kind ENUM('http','hls') NOT NULL DEFAULT 'http',
   url TEXT NOT NULL,
+  -- Name to save an HLS result under; NULL for plain downloads.
+  title VARCHAR(512) NULL,
   status ENUM('queued','downloading','paused','done','failed','cancelled') NOT NULL DEFAULT 'queued',
   progress TINYINT UNSIGNED NOT NULL DEFAULT 0,
   bytes_downloaded BIGINT UNSIGNED NOT NULL DEFAULT 0,

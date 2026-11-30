@@ -8,6 +8,9 @@ function JobRow({ job, onChanged }) {
   const [busy, setBusy] = useState(false)
   const [actionError, setActionError] = useState('')
   const live = job.status === 'downloading' || job.status === 'queued'
+  // Streams sent from AJBrowser: shown by their title, can't be paused, and
+  // can't be retried here (their links expire - send them again instead).
+  const isStream = job.kind === 'hls'
   const showProgress = live || job.status === 'paused'
   const pct = job.status === 'done' ? 100 : Number(job.progress) || 0
   const speed = formatSpeed(job.speed_bps)
@@ -30,11 +33,11 @@ function JobRow({ job, onChanged }) {
     <li className="item">
       <div className="item-main">
         <span className="url" title={job.url}>
-          {job.url}
+          {isStream && <span className="badge stream">stream</span>} {job.title || job.url}
         </span>
         <span className="actions">
           <span className={`badge ${job.status}`}>{job.status}</span>
-          {job.status === 'downloading' && (
+          {job.status === 'downloading' && !isStream && (
             <button type="button" className="btn" onClick={() => act('pause')} disabled={busy}>
               Pause
             </button>
@@ -44,7 +47,7 @@ function JobRow({ job, onChanged }) {
               Resume
             </button>
           )}
-          {job.status === 'failed' && (
+          {job.status === 'failed' && !isStream && (
             <button type="button" className="btn" onClick={() => act('retry')} disabled={busy}>
               Retry
             </button>

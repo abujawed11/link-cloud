@@ -33,7 +33,7 @@ function guardedLookup(hostname, options, callback) {
   });
 }
 
-function requestOnce(url, { signal, rangeStart }) {
+function requestOnce(url, { signal, rangeStart, range, extraHeaders }) {
   return new Promise((resolve, reject) => {
     const lib = url.protocol === 'https:' ? https : http;
     const headers = {
@@ -42,11 +42,16 @@ function requestOnce(url, { signal, rangeStart }) {
       // Ask for the whole file; some servers need an explicit identity encoding
       // to report a usable content-length.
       'accept-encoding': 'identity',
+      // A stream's page headers (Referer, Origin, User-Agent, ...) and, for its
+      // own host only, its cookie - already validated by the caller.
+      ...(extraHeaders || {}),
     };
     // Resuming a paused download: ask for everything from this byte onward.
     // The server may ignore this and send the whole file again (status 200
     // instead of 206) - the caller is responsible for checking which happened.
     if (rangeStart) headers.range = `bytes=${rangeStart}-`;
+    // An exact slice (an HLS piece that is a byte range of a bigger file).
+    if (range) headers.range = range;
 
     const req = lib.request(
       url,
@@ -90,13 +95,21 @@ function requestOnce(url, { signal, rangeStart }) {
  * (res is just the remaining bytes); 200 means it ignored Range entirely and
  * sent the whole file from the start; 416 means the range is no longer valid
  * (the remote file likely changed size) - the caller must handle all three.
+ * `range` asks for an exact slice instead ("bytes=100-199"), same rules.
+ *
+ * `headers` are extra request headers (lower-case names, already validated).
+ * `cookie` is sent only while the current hop's hostname equals `cookieHost`.
  */
-async function safeGet(startUrl, { signal, rangeStart } = {}) {
+async function safeGet(startUrl, { signal, rangeStart, range, headers, cookie, cookieHost } = {}) {
   let target = (await assertUrlAllowed(startUrl)).url;
   const seen = new Set([target.toString()]);
 
   for (let hop = 0; hop <= env.limits.maxRedirects; hop += 1) {
-    const { res, req } = await requestOnce(target, { signal, rangeStart });
+    // The cookie belongs to one host: re-decided on every hop, so a redirect
+    // to a CDN or anywhere else never receives it.
+    const sendCookie = cookie && cookieHost && target.hostname.toLowerCase() === cookieHost;
+    const extraHeaders = sendCookie ? { ...headers, cookie } : headers;
+    const { res, req } = await requestOnce(target, { signal, rangeStart, range, extraHeaders });
 
     if (!REDIRECT_CODES.has(res.statusCode)) {
       if (res.statusCode === 416) {
@@ -109,10 +122,13 @@ async function safeGet(startUrl, { signal, rangeStart } = {}) {
       if (res.statusCode < 200 || res.statusCode >= 300) {
         res.resume(); // drain so the socket can be released
         // A remote 5xx might recover; a 4xx (dead link, forbidden, ...) will not.
-        throw httpError(
-          502,
-          `Remote server responded ${res.statusCode} ${res.statusMessage || ''}`.trim(),
-          { retryable: res.statusCode >= 500 }
+        throw Object.assign(
+          httpError(
+            502,
+            `Remote server responded ${res.statusCode} ${res.statusMessage || ''}`.trim(),
+            { retryable: res.statusCode >= 500 }
+          ),
+          { remoteStatus: res.statusCode }
         );
       }
       // Headers are in; the connect timeout must not fire mid-download.

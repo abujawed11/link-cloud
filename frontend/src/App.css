@@ -235,6 +235,12 @@ button.link {
   background: #b08900;
   color: #fff;
 }
+/* Marks a job sent from AJBrowser as an HLS stream (shown before its title). */
+.badge.stream {
+  background: transparent;
+  border: 1px solid var(--border);
+  margin-right: 0.25rem;
+}
 
 /* Phase 3: paused download - static bar (not live), no sliding/animation */
 .bar-paused {

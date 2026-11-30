@@ -106,6 +106,18 @@ async function hasRoomFor(bytes) {
   return { ok: free >= needed, free };
 }
 
+// A private working folder for one job (HLS pieces before they are joined),
+// inside the storage volume so the final rename into place is instant. The
+// leading dot keeps it apart from real files (which never start with a dot -
+// sanitizeFilename strips leading dots).
+function jobTempDir(jobId) {
+  return path.join(storageRoot, '.tmp', `job-${Number(jobId)}`);
+}
+
+async function removeJobTempDir(jobId) {
+  await fs.promises.rm(jobTempDir(jobId), { recursive: true, force: true });
+}
+
 async function removeFile(storedName) {
   try {
     await fs.promises.unlink(filePath(storedName));
@@ -125,4 +137,6 @@ module.exports = {
   freeBytes,
   hasRoomFor,
   storageRoot,
+  jobTempDir,
+  removeJobTempDir,
 };

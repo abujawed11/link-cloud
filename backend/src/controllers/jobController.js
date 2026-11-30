@@ -6,6 +6,7 @@ const events = require('../services/jobEvents');
 const activeJobs = require('../services/activeJobs');
 const { addDownloadJob, getBullJob } = require('../queues/downloadQueue');
 const { assertUrlAllowed, httpError } = require('../services/ssrfGuard');
+const { parseHlsRequest } = require('../services/hls/hlsRequest');
 
 async function assertCanEnqueue(userId) {
   const running = await activeJobs.countActive(userId);
@@ -34,6 +35,31 @@ async function enqueue(userId, url) {
   const [rows] = await pool.query('SELECT * FROM jobs WHERE id = ?', [result.insertId]);
   return rows[0];
 }
+
+// "Send to Link Cloud" from AJBrowser: an HLS stream plus the page headers
+// and cookie needed to fetch it. The headers/cookie go only into the queue
+// job's data (wiped by the worker when the job ends), never into MySQL.
+exports.createHls = async (req, res) => {
+  const hls = await parseHlsRequest(req.body);
+  await assertCanEnqueue(req.user.id);
+  const [result] = await pool.query(
+    "INSERT INTO jobs (user_id, kind, url, title) VALUES (?, 'hls', ?, ?)",
+    [req.user.id, hls.playlistUrl, hls.title]
+  );
+  await addDownloadJob({
+    dbJobId: result.insertId,
+    userId: req.user.id,
+    kind: 'hls',
+    url: hls.playlistUrl,
+    audioUrl: hls.audioUrl,
+    title: hls.title,
+    pageUrl: hls.pageUrl,
+    headers: hls.headers,
+    cookie: hls.cookie,
+  });
+  const [rows] = await pool.query('SELECT * FROM jobs WHERE id = ?', [result.insertId]);
+  res.status(201).json({ job: rows[0] });
+};
 
 exports.create = async (req, res) => {
   // Reject private/loopback/metadata targets before a job row is even created.
@@ -104,6 +130,9 @@ exports.pause = async (req, res) => {
   ]);
   const job = rows[0];
   if (!job) throw httpError(404, 'Job not found');
+  if (job.kind === 'hls') {
+    throw httpError(409, 'Stream downloads cannot be paused. Cancel it instead.');
+  }
   if (job.status !== 'downloading') {
     throw httpError(409, `Only a downloading job can be paused (this one is ${job.status})`);
   }
@@ -181,6 +210,10 @@ exports.retry = async (req, res) => {
   if (!original) throw httpError(404, 'Job not found');
   if (original.status !== 'failed') {
     throw httpError(409, `Only a failed job can be retried (this one is ${original.status})`);
+  }
+  if (original.kind === 'hls') {
+    // Its headers/cookie were wiped when it failed, and stream links expire anyway.
+    throw httpError(409, 'Stream links expire. Play the video again in AJBrowser and send it again.');
   }
 
   // Re-validate: the target or the allow-list may have changed since the first attempt.
