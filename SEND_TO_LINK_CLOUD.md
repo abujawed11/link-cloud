@@ -124,7 +124,8 @@ Picker rows like "854×480 · MP4 · 164 MB" get the button too. AJBrowser sends
   docker compose exec worker ffmpeg -version              # sanity check
   ```
 - New `.env` keys (all optional, defaults shown): `FFMPEG_PATH=ffmpeg`, `HLS_SEGMENT_CONCURRENCY=4`,
-  `HLS_SEGMENT_ATTEMPTS=3`, `UPLOAD_CHUNK_MB=8`, `UPLOAD_EXPIRY_MS=86400000`, `UPLOAD_PARALLEL=4` (parallel branch).
+  `HLS_SEGMENT_ATTEMPTS=3`, `UPLOAD_CHUNK_MB=8`, `UPLOAD_EXPIRY_MS=86400000`, `UPLOAD_PARALLEL=4` (parallel branch), `DOWNLOAD_CONNECTIONS=8`,
+  `DOWNLOAD_PIECE_ATTEMPTS=3` (multi-connection downloads).
   Server uses `MAX_FILE_MB=0`, `USER_QUOTA_MB=0` (no limits) → recommended `MIN_FREE_DISK_MB=5120`.
 
 ---
@@ -150,12 +151,21 @@ Picker rows like "854×480 · MP4 · 164 MB" get the button too. AJBrowser sends
 11. AJBrowser has **no FFmpeg on the first PC** → the server's FFmpeg mux step was never run locally; the `.ts`
     fallback path was tested instead. First real check happens on the server.
 12. Errors ≥500 are logged by `errorHandler` with the SQL, which can include a playlist URL with tokens.
+13. On Windows a system service (svchost) can hold port **8000**, which the manual tests use for the fake CDN → ECONNRESET
+    failures that have nothing to do with the code. Run a copy with 8000 replaced by 8443.
 
 ---
 
 ## 5. Remaining work / next steps (in suggested order)
 
-### 5.1 Multi-connection downloads in link-cloud (recommended next — fixes the 118 KB/s)
+### 5.1 Multi-connection downloads in link-cloud (built 2026-11-30, uncommitted, not yet tried on the server)
+Done in `backend/src/services/pieceDownload.js` + `downloadService.js`. A fresh download asks for `bytes=0-`; a 206 with a
+size ≥ 8 MB is split into pieces (4–64 MB) fetched over `DOWNLOAD_CONNECTIONS` (default 8, max 16) connections and
+written at their offsets. 403/429/503 on an extra connection → that connection gives its piece back and stops (fewer
+connections). Pause saves per-piece progress in `storage/.tmp/job-<id>/pieces.json` (no DB migration); resume continues
+every piece; file changed size → starts over. Plain-file jobs only (HLS already uses `HLS_SEGMENT_CONCURRENCY`).
+Tests: `scripts/manual-tests/multi-connection.test.js`. Original plan:
+
 Split a file into N ranges (`DOWNLOAD_CONNECTIONS=8`) when the server supports `Range`, download in parallel, write at
 offsets, remember per-part progress so **pause/resume still work**, fall back to 1 connection if ranges are
 unsupported or the site rejects extra connections. Every connection sends the AJBrowser headers/cookie (host-scoped)
@@ -205,6 +215,7 @@ real database touched). Run from `backend/` (they use ports 8080 and 8000 for fa
 node scripts/manual-tests/hls-send.test.js          # 9 tests: decrypt/join, cookie host-scoping, master+audio, 403/DRM/live, resume after retry
 node scripts/manual-tests/direct-send.test.js       # 6 tests: secrets in Redis only, CDN never gets the cookie, resume, retry/cancel
 node scripts/manual-tests/parallel-uploads.test.js  # 10 tests — ONLY on the parallel-uplod branch (piece API)
+node scripts/manual-tests/multi-connection.test.js  # 10 tests: split + intact, no-Range/small file = 1 request, 429 shrink, dropped connection, pause/resume per piece, file changed
 ```
 
 AJBrowser: `dotnet test AJBrowser.Core.Tests` (803 tests at last run, 16 for Link Cloud).

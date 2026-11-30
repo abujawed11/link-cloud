@@ -107,6 +107,7 @@ exports.cancel = async (req, res) => {
   if (job.status === 'paused') {
     // Nothing is running to interrupt - just drop the partial file directly.
     if (job.partial_stored_name) await storage.removeFile(job.partial_stored_name).catch(() => {});
+    await storage.removeJobTempDir(job.id).catch(() => {}); // a piece download's saved progress
     await pool.query(
       "UPDATE jobs SET status = 'cancelled', error = NULL, partial_stored_name = NULL WHERE id = ?",
       [job.id]

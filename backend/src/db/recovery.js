@@ -39,6 +39,7 @@ async function expireStalePaused() {
   );
   for (const row of rows) {
     if (row.partial_stored_name) await storage.removeFile(row.partial_stored_name).catch(() => {});
+    await storage.removeJobTempDir(row.id).catch(() => {}); // a piece download's saved progress
     await jobSecrets.remove(row.id).catch(() => {});
     await pool.query(
       "UPDATE jobs SET status = 'cancelled', error = 'Paused download expired', partial_stored_name = NULL WHERE id = ?",

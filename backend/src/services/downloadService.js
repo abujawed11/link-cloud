@@ -17,6 +17,7 @@ const { safeGet } = require('./httpClient');
 const { httpError } = require('./ssrfGuard');
 const { explainRemoteError } = require('./remoteErrors');
 const activeJobs = require('./activeJobs');
+const pieces = require('./pieceDownload');
 const { guessMime } = require('../utils/mimeGuess');
 
 const DB_WRITE_INTERVAL_MS = 1000; // how often progress reaches MySQL
@@ -172,6 +173,19 @@ function nameFromResponse(res, finalUrl, sourceUrl) {
   });
 }
 
+function declaredLength(res) {
+  const declared = Number(res.headers['content-length']);
+  return Number.isFinite(declared) && declared > 0 ? declared : null;
+}
+
+async function fileSize(storedName) {
+  try {
+    return (await fs.promises.stat(storage.filePath(storedName))).size;
+  } catch {
+    return null;
+  }
+}
+
 async function openStream(job, controller) {
   const resuming = Boolean(job.resumeFrom && job.partialStoredName);
   // Sent from AJBrowser: the page's headers on every request, the cookie only
@@ -189,20 +203,116 @@ async function openStream(job, controller) {
       throw job.headers || job.cookie ? explainRemoteError(err) : err;
     });
 
+  // One piece of a multi-connection download (see pieceDownload.js).
+  const fetchRange = (range, signal) => get({ range, signal }).then(({ res }) => res);
+  const connections = env.download.connections;
+
+  // A response that is the whole file from byte 0 (a 200, or a 206 for "bytes=0-").
+  const fromByteZero = (res, finalUrl, total) => ({
+    res,
+    finalUrl,
+    fetchRange,
+    mode: 'fresh',
+    storedName: storage.uniqueStoredName(nameFromResponse(res, finalUrl, job.url)),
+    startAt: 0,
+    total,
+  });
+
   async function fresh() {
-    const { res, finalUrl } = await get({});
-    const declared = Number(res.headers['content-length']);
-    return {
-      res,
-      finalUrl,
-      mode: 'fresh',
-      storedName: storage.uniqueStoredName(nameFromResponse(res, finalUrl, job.url)),
-      startAt: 0,
-      total: Number.isFinite(declared) && declared > 0 ? declared : null,
-    };
+    let opened = null;
+    if (connections > 1) {
+      // Ask for "everything from byte 0": a 206 answer proves the server
+      // honours Range and tells the file's size - both needed to split it.
+      // A server without Range support just answers 200 with the whole file.
+      try {
+        opened = await get({ range: 'bytes=0-' });
+      } catch (err) {
+        if (!err.rangeNotSatisfiable) throw err; // 416 here = an empty file
+      }
+      if (opened && opened.res.statusCode === 206) {
+        const m = /^bytes\s+0-\d+\/(\d+)\s*$/.exec(opened.res.headers['content-range'] || '');
+        if (!m) {
+          // A 206 that doesn't start at byte 0 or hides the size: not usable.
+          opened.res.destroy();
+          opened = null;
+        } else {
+          const total = Number(m[1]);
+          const result = fromByteZero(opened.res, opened.finalUrl, total);
+          const state = pieces.plan(total, connections);
+          if (!state) return result; // small file: one connection, this response
+          return {
+            ...result,
+            mode: 'multi',
+            fresh: true,
+            state: { ...state, storedName: result.storedName },
+            firstIndex: 0,
+          };
+        }
+      }
+    }
+    if (!opened) opened = await get({});
+    return fromByteZero(opened.res, opened.finalUrl, declaredLength(opened.res));
   }
 
   if (!resuming) return fresh();
+
+  const discardPartial = async () => {
+    await storage.removeFile(job.partialStoredName).catch(() => {});
+    await pieces.removeState(job.id).catch(() => {});
+  };
+
+  // Paused while downloading in pieces: continue every piece where it stopped.
+  const saved = await pieces.loadState(job.id);
+  if (saved) {
+    const onDisk = await fileSize(job.partialStoredName);
+    if (saved.storedName !== job.partialStoredName || saved.total !== Number(job.knownTotal) || onDisk == null) {
+      await discardPartial();
+      return fresh();
+    }
+    const multi = {
+      fetchRange,
+      mode: 'multi',
+      fresh: false,
+      state: saved,
+      storedName: job.partialStoredName,
+      startAt: pieces.doneBytes(saved),
+      total: saved.total,
+    };
+    const pending = pieces.pendingPieces(saved);
+    if (pending.length === 0) return { ...multi, res: null, finalUrl: job.url }; // paused at the very end
+
+    let opened;
+    try {
+      opened = await get({ range: pieces.rangeFor(saved, pending[0]) });
+    } catch (err) {
+      if (err.rangeNotSatisfiable) {
+        await discardPartial();
+        return fresh();
+      }
+      throw err;
+    }
+    if (opened.res.statusCode !== 206) {
+      // Range no longer honoured: this is the whole file from byte 0 - use it.
+      await discardPartial();
+      return fromByteZero(opened.res, opened.finalUrl, declaredLength(opened.res));
+    }
+    try {
+      pieces.checkResponse(opened.res, saved, pending[0]);
+    } catch {
+      // The remote file changed size since the pause: start over.
+      opened.res.destroy();
+      await discardPartial();
+      return fresh();
+    }
+    return { ...multi, res: opened.res, finalUrl: opened.finalUrl, firstIndex: pending[0] };
+  }
+
+  // A single-connection partial file is the first `resumeFrom` bytes, in order.
+  // If its size says otherwise, appending would corrupt it: start over.
+  if ((await fileSize(job.partialStoredName)) !== Number(job.resumeFrom)) {
+    await discardPartial();
+    return fresh();
+  }
 
   let res;
   let finalUrl;
@@ -219,17 +329,8 @@ async function openStream(job, controller) {
   if (res.statusCode !== 206) {
     // The server ignored Range and sent the whole file from byte 0. This
     // response IS a fresh, complete stream - just use it instead of asking again.
-    res.__fullBodyFromByteZero = true;
     await storage.removeFile(job.partialStoredName).catch(() => {});
-    const declared = Number(res.headers['content-length']);
-    return {
-      res,
-      finalUrl,
-      mode: 'fresh',
-      storedName: storage.uniqueStoredName(nameFromResponse(res, finalUrl, job.url)),
-      startAt: 0,
-      total: Number.isFinite(declared) && declared > 0 ? declared : null,
-    };
+    return fromByteZero(res, finalUrl, declaredLength(res));
   }
 
   const match = /\/(\d+)\s*$/.exec(res.headers['content-range'] || '');
@@ -245,6 +346,7 @@ async function openStream(job, controller) {
   return {
     res,
     finalUrl,
+    fetchRange,
     mode: 'append',
     storedName: job.partialStoredName,
     startAt: job.resumeFrom,
@@ -309,11 +411,9 @@ async function run(job, reporter = { progress() {} }) {
       speed_bps: 0,
     });
 
-    const { res, finalUrl, mode, storedName: openedName, startAt, total } = await openStream(
-      job,
-      controller
-    );
-    storedName = openedName;
+    const opened = await openStream(job, controller);
+    const { res, finalUrl, mode, startAt, total } = opened;
+    storedName = opened.storedName;
 
     let quotaRemaining;
     try {
@@ -322,13 +422,15 @@ async function run(job, reporter = { progress() {} }) {
         excludeJobId: job.id,
       }));
     } catch (err) {
-      res.destroy();
+      res?.destroy();
       throw err;
     }
 
-    const contentType = (res.headers['content-type'] || '').split(';')[0].trim() || null;
+    // `res` is null only when a paused piece download had every byte already.
+    const resHeaders = res ? res.headers : {};
+    const contentType = (resHeaders['content-type'] || '').split(';')[0].trim() || null;
     const originalName = pickFilename({
-      disposition: res.headers['content-disposition'],
+      disposition: resHeaders['content-disposition'],
       finalUrl,
       sourceUrl: job.url,
       contentType,
@@ -350,96 +452,136 @@ async function run(job, reporter = { progress() {} }) {
       return span > 250 ? Math.max(0, Math.round(((received - window[0].bytes) / span) * 1000)) : 0;
     };
 
-    const meter = new Transform({
-      transform(chunk, _enc, cb) {
-        received += chunk.length;
-        writtenThisAttempt += chunk.length;
+    // Called for every chunk written, from one stream or from all connections
+    // of a piece download. Throws to stop the download.
+    const countBytes = (bytes) => {
+      received += bytes;
+      writtenThisAttempt += bytes;
 
-        // Enforce the limits again while streaming: Content-Length may be absent or lie.
-        if (env.limits.maxFileBytes && received > env.limits.maxFileBytes) {
-          return cb(
-            httpError(413, `File is larger than the ${formatMb(env.limits.maxFileBytes)} limit`)
-          );
-        }
-        if (quotaRemaining != null && writtenThisAttempt > quotaRemaining) {
-          return cb(httpError(507, 'Storage quota reached'));
-        }
+      // Enforce the limits again while streaming: Content-Length may be absent or lie.
+      if (env.limits.maxFileBytes && received > env.limits.maxFileBytes) {
+        throw httpError(413, `File is larger than the ${formatMb(env.limits.maxFileBytes)} limit`);
+      }
+      if (quotaRemaining != null && writtenThisAttempt > quotaRemaining) {
+        throw httpError(507, 'Storage quota reached');
+      }
 
-        const now = Date.now();
-        window.push({ at: now, bytes: received });
-        const progress = total ? Math.min(99, Math.floor((received / total) * 100)) : 0;
+      const now = Date.now();
+      window.push({ at: now, bytes: received });
+      const progress = total ? Math.min(99, Math.floor((received / total) * 100)) : 0;
 
-        if (now - lastEvent >= EVENT_INTERVAL_MS) {
-          lastEvent = now;
-          report({
-            id: job.id,
-            user_id: job.user_id,
-            status: 'downloading',
-            progress,
-            bytes_downloaded: received,
-            bytes_total: total,
-            speed_bps: speedBps(),
-          });
-        }
-        if (now - lastDbWrite >= DB_WRITE_INTERVAL_MS) {
-          lastDbWrite = now;
-          updateJob(job.id, { bytes_downloaded: received, bytes_total: total, progress }).catch(
-            () => {}
-          );
-        }
-        // Watch the disk too, for streams that never declared a length.
-        if (now - lastDiskCheck >= DISK_RECHECK_MS) {
-          lastDiskCheck = now;
-          storage
-            .hasRoomFor(0)
-            .then((room) => {
-              if (!room.ok) {
-                controller.abort(
-                  Object.assign(new Error('Server ran out of disk space'), { retryable: true })
-                );
-              }
-            })
-            .catch(() => {});
-        }
-        cb(null, chunk);
-      },
-    });
-
-    // Abort if the remote stalls: no data at all for idleTimeoutMs.
-    res.setTimeout(env.limits.idleTimeoutMs, () => {
-      res.destroy(httpError(504, 'Remote server stopped sending data', { retryable: true }));
-    });
-
-    const writeStream = fs.createWriteStream(dest, mode === 'append' ? { flags: 'a' } : undefined);
-
-    try {
-      await pipeline(res, meter, writeStream, { signal: controller.signal });
-    } catch (err) {
-      const normalized = normalizeAbort(err, controller);
-      if (normalized.paused) {
-        // Count only bytes actually flushed to disk by THIS write stream, not
-        // what the meter saw upstream of it - a chunk can be counted by the
-        // meter microseconds before the writable side is torn down unflushed.
-        const onDisk = startAt + (writeStream.bytesWritten || 0);
-        pausedExit = true;
-        await updateJob(job.id, {
-          status: 'paused',
-          progress: total ? Math.min(99, Math.floor((onDisk / total) * 100)) : 0,
-          bytes_downloaded: onDisk,
-          bytes_total: total,
-          partial_stored_name: storedName,
-          error: null,
-        });
+      if (now - lastEvent >= EVENT_INTERVAL_MS) {
+        lastEvent = now;
         report({
           id: job.id,
           user_id: job.user_id,
-          status: 'paused',
-          progress: total ? Math.min(99, Math.floor((onDisk / total) * 100)) : 0,
-          bytes_downloaded: onDisk,
+          status: 'downloading',
+          progress,
+          bytes_downloaded: received,
           bytes_total: total,
+          speed_bps: speedBps(),
         });
       }
-      throw normalized;
+      if (now - lastDbWrite >= DB_WRITE_INTERVAL_MS) {
+        lastDbWrite = now;
+        updateJob(job.id, { bytes_downloaded: received, bytes_total: total, progress }).catch(
+          () => {}
+        );
+      }
+      // Watch the disk too, for streams that never declared a length.
+      if (now - lastDiskCheck >= DISK_RECHECK_MS) {
+        lastDiskCheck = now;
+        storage
+          .hasRoomFor(0)
+          .then((room) => {
+            if (!room.ok) {
+              controller.abort(
+                Object.assign(new Error('Server ran out of disk space'), { retryable: true })
+              );
+            }
+          })
+          .catch(() => {});
+      }
+    };
+
+    const markPaused = async (onDisk) => {
+      pausedExit = true;
+      const progress = total ? Math.min(99, Math.floor((onDisk / total) * 100)) : 0;
+      await updateJob(job.id, {
+        status: 'paused',
+        progress,
+        bytes_downloaded: onDisk,
+        bytes_total: total,
+        partial_stored_name: storedName,
+        error: null,
+      });
+      report({
+        id: job.id,
+        user_id: job.user_id,
+        status: 'paused',
+        progress,
+        bytes_downloaded: onDisk,
+        bytes_total: total,
+      });
+    };
+
+    if (mode === 'multi') {
+      // Several connections at once, each writing its own pieces (pieceDownload.js).
+      const { state } = opened;
+      try {
+        await pieces.download({
+          state,
+          dest,
+          fresh: opened.fresh,
+          firstRes: res,
+          firstIndex: opened.firstIndex,
+          fetchRange: opened.fetchRange,
+          signal: controller.signal,
+          onBytes: countBytes,
+          connections: env.download.connections,
+          attempts: env.download.pieceAttempts,
+          idleTimeoutMs: env.limits.idleTimeoutMs,
+        });
+      } catch (err) {
+        const normalized = normalizeAbort(err, controller);
+        if (normalized.paused) {
+          // `state.done` only counts bytes the OS accepted: exactly what is on disk.
+          await pieces.saveState(job.id, state);
+          await markPaused(pieces.doneBytes(state));
+        }
+        throw normalized;
+      }
+    } else {
+      const meter = new Transform({
+        transform(chunk, _enc, cb) {
+          try {
+            countBytes(chunk.length);
+          } catch (err) {
+            return cb(err);
+          }
+          cb(null, chunk);
+        },
+      });
+
+      // Abort if the remote stalls: no data at all for idleTimeoutMs.
+      res.setTimeout(env.limits.idleTimeoutMs, () => {
+        res.destroy(httpError(504, 'Remote server stopped sending data', { retryable: true }));
+      });
+
+      const writeStream = fs.createWriteStream(dest, mode === 'append' ? { flags: 'a' } : undefined);
+
+      try {
+        await pipeline(res, meter, writeStream, { signal: controller.signal });
+      } catch (err) {
+        const normalized = normalizeAbort(err, controller);
+        if (normalized.paused) {
+          // Count only bytes actually flushed to disk by THIS write stream, not
+          // what the meter saw upstream of it - a chunk can be counted by the
+          // meter microseconds before the writable side is torn down unflushed.
+          await markPaused(startAt + (writeStream.bytesWritten || 0));
+        }
+        throw normalized;
+      }
     }
 
     if (total && received !== total) {
@@ -481,6 +623,8 @@ async function run(job, reporter = { progress() {} }) {
     // Anything still owned here (and not a deliberate pause) is a partial
     // file from a real failure/cancel: never leave it behind.
     if (storedName && !pausedExit) await storage.removeFile(storedName).catch(() => {});
+    // A piece download's saved progress is only needed while it is paused.
+    if (!pausedExit) await pieces.removeState(job.id).catch(() => {});
   }
 }
 

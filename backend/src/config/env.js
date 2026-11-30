@@ -85,6 +85,14 @@ module.exports = {
     expiryMs: num(process.env.UPLOAD_EXPIRY_MS, 0) || 24 * 60 * 60 * 1000,
   },
 
+  // Plain file downloads: when the server honours Range and says the size, a
+  // file of 8 MB or more is fetched as pieces over several connections at
+  // once (see services/pieceDownload.js). 1 = always a single connection.
+  download: {
+    connections: Math.max(1, Math.min(num(process.env.DOWNLOAD_CONNECTIONS, 8) || 1, 16)),
+    pieceAttempts: num(process.env.DOWNLOAD_PIECE_ATTEMPTS, 3) || 3,
+  },
+
   // HLS streams (sent from AJBrowser): pieces are fetched in parallel, then
   // FFmpeg turns the joined result into an .mp4 (and merges a separate sound
   // track). FFmpeg only ever reads local files - it never touches the network.
