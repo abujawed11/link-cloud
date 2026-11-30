@@ -109,7 +109,12 @@ async function userUsageBytes(userId, { excludeJobId } = {}) {
      WHERE user_id = ? AND status = 'paused'${excludeJobId ? ' AND id != ?' : ''}`,
     pausedParams
   );
-  return Number(filesRow.total) + Number(pausedRow.total);
+  // Unfinished uploads reserve their whole size until they finish or expire.
+  const [[uploadsRow]] = await pool.query(
+    "SELECT COALESCE(SUM(size_bytes), 0) AS total FROM uploads WHERE user_id = ? AND status = 'uploading'",
+    [userId]
+  );
+  return Number(filesRow.total) + Number(pausedRow.total) + Number(uploadsRow.total);
 }
 
 // Checks that must pass before writing (more) bytes. `fullTotal` is the whole

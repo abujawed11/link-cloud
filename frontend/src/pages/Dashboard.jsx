@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { api } from '../api/client'
 import UrlForm from '../components/UrlForm'
+import UploadPanel from '../components/UploadPanel'
 import JobList from '../components/JobList'
 import FileList from '../components/FileList'
 import UsageBar from '../components/UsageBar'
@@ -79,6 +80,7 @@ export default function Dashboard({ user, onLogout, onUnauthorized }) {
         </span>
       </header>
       <UrlForm onCreated={loadJobs} usage={usage} />
+      <UploadPanel usage={usage} onUploaded={loadFiles} onUnauthorized={onUnauthorized} />
       <UsageBar usage={usage} />
       <JobList jobs={jobs} onChanged={loadJobs} />
       <FileList files={files} onChanged={loadFiles} />

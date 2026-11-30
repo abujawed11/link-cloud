@@ -235,6 +235,35 @@ button.link {
   background: #b08900;
   color: #fff;
 }
+/* Upload panel: the drop area for files from this device. */
+.dropzone {
+  border: 2px dashed var(--border);
+  border-radius: 8px;
+  padding: 1.25rem 1rem;
+  text-align: center;
+  cursor: pointer;
+  transition: border-color 0.15s, background 0.15s;
+}
+.dropzone p {
+  margin: 0.25rem 0;
+}
+.dropzone:hover,
+.dropzone:focus-visible,
+.dropzone.dragging {
+  border-color: var(--accent);
+  outline: none;
+}
+.dropzone.dragging {
+  background: color-mix(in srgb, var(--accent) 8%, transparent);
+}
+.linklike {
+  color: var(--accent);
+  text-decoration: underline;
+}
+.unfinished {
+  margin-top: 0.75rem;
+}
+
 /* Marks a job sent from AJBrowser as an HLS stream (shown before its title). */
 .badge.stream {
   background: transparent;

@@ -29,9 +29,12 @@ const jobLimiter = rateLimit({
   message: message('Too many downloads started. Wait a few minutes.'),
 });
 
-// Broad backstop for everything else.
+// Broad backstop for everything else. Upload pieces are exempt: a fast upload
+// sends many 8 MB pieces a minute, and each one is authenticated anyway.
+const UPLOAD_PIECE = /^\/api\/uploads\/[a-f0-9]{32}\/chunk(\?|$)/;
 const apiLimiter = rateLimit({
   ...base,
+  skip: (req) => base.skip() || (req.method === 'PUT' && UPLOAD_PIECE.test(req.originalUrl)),
   windowMs: 60 * 1000,
   limit: 300,
   message: message('Too many requests.'),

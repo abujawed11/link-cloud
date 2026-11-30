@@ -24,6 +24,7 @@ app.use('/api/health', require('./routes/health'));
 app.use('/api/auth', require('./routes/auth'));
 app.use('/api/jobs', require('./routes/jobs'));
 app.use('/api/files', require('./routes/files'));
+app.use('/api/uploads', require('./routes/uploads'));
 
 app.use(notFound);
 app.use(errorHandler);

@@ -74,6 +74,17 @@ module.exports = {
     pausedExpiryMs: num(process.env.PAUSED_EXPIRY_MS, 0) || 24 * 60 * 60 * 1000,
   },
 
+  // Uploads from the user's device, sent in pieces (see services/uploadService.js).
+  uploads: {
+    // Largest piece accepted (and what the web app sends). Must stay below
+    // nginx's client_max_body_size (50M in deploy/nginx-link-cloud.conf) and
+    // Cloudflare's 100 MB request limit if the site is proxied through it.
+    chunkBytes: Math.min(num(process.env.UPLOAD_CHUNK_MB, 8) || 8, 64) * MB,
+    // An unfinished upload nobody touches for this long is deleted (and its
+    // reserved quota freed).
+    expiryMs: num(process.env.UPLOAD_EXPIRY_MS, 0) || 24 * 60 * 60 * 1000,
+  },
+
   // HLS streams (sent from AJBrowser): pieces are fetched in parallel, then
   // FFmpeg turns the joined result into an .mp4 (and merges a separate sound
   // track). FFmpeg only ever reads local files - it never touches the network.

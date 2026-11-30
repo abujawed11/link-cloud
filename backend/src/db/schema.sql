@@ -45,6 +45,24 @@ CREATE TABLE IF NOT EXISTS jobs (
   FOREIGN KEY (file_id) REFERENCES files(id) ON DELETE SET NULL
 );
 
+-- Uploads from the user's own device, sent in resumable pieces (see migrations/003_uploads.sql).
+CREATE TABLE IF NOT EXISTS uploads (
+  id INT UNSIGNED AUTO_INCREMENT PRIMARY KEY,
+  user_id INT UNSIGNED NOT NULL,
+  upload_key CHAR(32) NOT NULL UNIQUE,
+  original_name VARCHAR(512) NOT NULL,
+  size_bytes BIGINT UNSIGNED NOT NULL,
+  received_bytes BIGINT UNSIGNED NOT NULL DEFAULT 0,
+  mime_type VARCHAR(255) NULL,
+  status ENUM('uploading','done') NOT NULL DEFAULT 'uploading',
+  file_id INT UNSIGNED NULL,
+  created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  updated_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+  FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE,
+  FOREIGN KEY (file_id) REFERENCES files(id) ON DELETE SET NULL,
+  INDEX idx_uploads_user_status (user_id, status)
+);
+
 -- Tracks which files in db/migrations/ have been applied (see db/migrate.js).
 CREATE TABLE IF NOT EXISTS schema_migrations (
   id VARCHAR(255) PRIMARY KEY,
