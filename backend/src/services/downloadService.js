@@ -15,6 +15,7 @@ const env = require('../config/env');
 const storage = require('./storageService');
 const { safeGet } = require('./httpClient');
 const { httpError } = require('./ssrfGuard');
+const { explainRemoteError } = require('./remoteErrors');
 const activeJobs = require('./activeJobs');
 const { guessMime } = require('../utils/mimeGuess');
 
@@ -173,9 +174,23 @@ function nameFromResponse(res, finalUrl, sourceUrl) {
 
 async function openStream(job, controller) {
   const resuming = Boolean(job.resumeFrom && job.partialStoredName);
+  // Sent from AJBrowser: the page's headers on every request, the cookie only
+  // to the file's own host (safeGet re-checks that on every redirect).
+  const sent = {
+    headers: job.headers || undefined,
+    cookie: job.cookie || undefined,
+    cookieHost: job.cookie ? new URL(job.url).hostname.toLowerCase() : undefined,
+  };
+
+  // A refused download that was sent from AJBrowser gets a sentence saying why it
+  // probably happened (expired link, IP-locked site) instead of a bare status.
+  const get = (opts) =>
+    safeGet(job.url, { signal: controller.signal, ...sent, ...opts }).catch((err) => {
+      throw job.headers || job.cookie ? explainRemoteError(err) : err;
+    });
 
   async function fresh() {
-    const { res, finalUrl } = await safeGet(job.url, { signal: controller.signal });
+    const { res, finalUrl } = await get({});
     const declared = Number(res.headers['content-length']);
     return {
       res,
@@ -192,10 +207,7 @@ async function openStream(job, controller) {
   let res;
   let finalUrl;
   try {
-    ({ res, finalUrl } = await safeGet(job.url, {
-      signal: controller.signal,
-      rangeStart: job.resumeFrom,
-    }));
+    ({ res, finalUrl } = await get({ rangeStart: job.resumeFrom }));
   } catch (err) {
     if (err.rangeNotSatisfiable) {
       await storage.removeFile(job.partialStoredName).catch(() => {});
@@ -244,7 +256,8 @@ async function openStream(job, controller) {
  * Run one attempt of a download job.
  *
  * @param {object} job - `{id, user_id, url}`, plus `resumeFrom`/`partialStoredName`/
- *   `knownTotal` to continue a paused download instead of starting over.
+ *   `knownTotal` to continue a paused download instead of starting over, and
+ *   `headers`/`cookie` when it was sent from AJBrowser.
  * @param {{progress(snapshot): void}} [reporter] - called often with a progress
  *   snapshot; errors from it are swallowed (it is a side channel, not the
  *   source of truth). Optional so this module stays usable without a queue.

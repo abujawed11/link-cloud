@@ -10,6 +10,7 @@ const { QUEUE_NAME } = require('../queues/downloadQueue');
 const { ensureStorage } = require('../services/storageService');
 const downloadService = require('../services/downloadService');
 const hlsDownloadService = require('../services/hls/hlsDownloadService');
+const jobSecrets = require('../services/jobSecrets');
 const activeJobs = require('../services/activeJobs');
 
 if (env.allowPrivateTargets && env.nodeEnv === 'production') {
@@ -39,11 +40,17 @@ const worker = new Worker(
           cookie: bullJob.data.cookie,
         }
       : { id: dbJobId, user_id: userId, url, resumeFrom, partialStoredName, knownTotal };
+    if (!isHls) {
+      // Sent from AJBrowser: the page's headers and the site's cookie (see services/jobSecrets.js).
+      const secrets = await jobSecrets.get(dbJobId).catch(() => null);
+      if (secrets) Object.assign(job, { headers: secrets.headers, cookie: secrets.cookie });
+    }
     const reporter = { progress: (snapshot) => bullJob.updateProgress(snapshot) };
 
     try {
       const result = isHls ? await hlsDownloadService.run(job, reporter) : await downloadService.run(job, reporter);
       if (isHls) await forgetSecrets(bullJob);
+      else await jobSecrets.remove(dbJobId).catch(() => {});
       return result;
     } catch (err) {
       if (err?.paused) {
@@ -59,6 +66,9 @@ const worker = new Worker(
       }
 
       const cancelled = err?.cancelled === true;
+      // Cancelled: nothing will use the headers/cookie again. (After a final
+      // failure they're kept until they expire, so Retry can use them.)
+      if (cancelled && !isHls) await jobSecrets.remove(dbJobId).catch(() => {});
       const retryable = !cancelled && err?.retryable !== false;
       // attemptsMade here is the count BEFORE this attempt; BullMQ increments it
       // for *this* attempt only after the processor's promise rejects, so the

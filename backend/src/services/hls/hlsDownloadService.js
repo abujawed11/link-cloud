@@ -29,6 +29,7 @@ const { safeGet } = require('../httpClient');
 const { httpError } = require('../ssrfGuard');
 const { updateJob, assertCanStore } = require('../downloadService');
 const hls = require('./hlsParser');
+const { explainRemoteError } = require('../remoteErrors');
 
 const DB_WRITE_INTERVAL_MS = 1000;
 const EVENT_INTERVAL_MS = 500;
@@ -45,28 +46,6 @@ const sleep = (ms, signal) =>
   });
 
 // ---------------------------------------------------------------- network
-
-// Turns a refused request into a sentence the user can act on.
-function explainRemoteError(err) {
-  const status = err?.remoteStatus;
-  if (status === 401 || status === 403) {
-    return httpError(
-      502,
-      `The video site refused the download (HTTP ${status}). The link has probably expired, ` +
-        'or the site only accepts your own IP address. Play the video again in AJBrowser and send it again.',
-      { retryable: false }
-    );
-  }
-  if (status === 404 || status === 410) {
-    return httpError(
-      502,
-      `The video site says the stream no longer exists (HTTP ${status}). The link has probably expired: ` +
-        'play the video again in AJBrowser and send it again.',
-      { retryable: false }
-    );
-  }
-  return err;
-}
 
 function createFetcher(job, signal) {
   const headers = job.headers || {};

@@ -6,7 +6,8 @@ const events = require('../services/jobEvents');
 const activeJobs = require('../services/activeJobs');
 const { addDownloadJob, getBullJob } = require('../queues/downloadQueue');
 const { assertUrlAllowed, httpError } = require('../services/ssrfGuard');
-const { parseHlsRequest } = require('../services/hls/hlsRequest');
+const { parseHlsRequest, parseSentExtras } = require('../services/hls/hlsRequest');
+const jobSecrets = require('../services/jobSecrets');
 
 async function assertCanEnqueue(userId) {
   const running = await activeJobs.countActive(userId);
@@ -24,12 +25,16 @@ async function assertCanEnqueue(userId) {
   }
 }
 
-async function enqueue(userId, url) {
+// `secrets` ({headers, cookie}, from AJBrowser) are kept in Redis for this job
+// only - see services/jobSecrets.js. `title` is just what the job list shows.
+async function enqueue(userId, url, { title = null, secrets = null } = {}) {
   await assertCanEnqueue(userId);
-  const [result] = await pool.query('INSERT INTO jobs (user_id, url) VALUES (?, ?)', [
+  const [result] = await pool.query('INSERT INTO jobs (user_id, url, title) VALUES (?, ?, ?)', [
     userId,
     url,
+    title,
   ]);
+  if (secrets) await jobSecrets.set(result.insertId, secrets);
   await addDownloadJob({ dbJobId: result.insertId, userId, url });
 
   const [rows] = await pool.query('SELECT * FROM jobs WHERE id = ?', [result.insertId]);
@@ -64,7 +69,10 @@ exports.createHls = async (req, res) => {
 exports.create = async (req, res) => {
   // Reject private/loopback/metadata targets before a job row is even created.
   const { url } = await assertUrlAllowed(req.body.url);
-  const job = await enqueue(req.user.id, url.toString());
+  // AJBrowser's "Send to Link Cloud" on a direct video file adds the page's
+  // headers and the site's cookie (and a display title); the web form doesn't.
+  const { title, headers, cookie } = parseSentExtras(req.body);
+  const job = await enqueue(req.user.id, url.toString(), { title, secrets: { headers, cookie } });
   res.status(201).json({ job });
 };
 
@@ -103,6 +111,7 @@ exports.cancel = async (req, res) => {
       "UPDATE jobs SET status = 'cancelled', error = NULL, partial_stored_name = NULL WHERE id = ?",
       [job.id]
     );
+    await jobSecrets.remove(job.id).catch(() => {});
     events.publish({ id: job.id, user_id: req.user.id, status: 'cancelled' });
     return res.json({ ok: true });
   }
@@ -117,6 +126,7 @@ exports.cancel = async (req, res) => {
     // is the one place the API writes a terminal job status directly.
     if (bullJob) await bullJob.remove().catch(() => {});
     await pool.query("UPDATE jobs SET status = 'cancelled', error = NULL WHERE id = ?", [job.id]);
+    await jobSecrets.remove(job.id).catch(() => {});
     events.publish({ id: job.id, user_id: req.user.id, status: 'cancelled' });
   }
   res.json({ ok: true });
@@ -218,7 +228,9 @@ exports.retry = async (req, res) => {
 
   // Re-validate: the target or the allow-list may have changed since the first attempt.
   const { url } = await assertUrlAllowed(original.url);
-  const job = await enqueue(req.user.id, url.toString());
+  // A download sent from AJBrowser keeps its headers/cookie (if not expired yet).
+  const secrets = await jobSecrets.get(original.id);
+  const job = await enqueue(req.user.id, url.toString(), { title: original.title, secrets });
   res.status(201).json({ job });
 };
 

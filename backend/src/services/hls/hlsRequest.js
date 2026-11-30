@@ -74,20 +74,33 @@ async function parseHlsRequest(body) {
     }
   }
 
-  let cookie = null;
-  if (body.cookie != null && body.cookie !== '') {
-    if (!isSafeHeaderValue(body.cookie, MAX_COOKIE)) throw httpError(400, 'Invalid cookie value');
-    cookie = body.cookie.trim();
-  }
-
   return {
     playlistUrl,
     audioUrl,
     pageUrl,
     title: cleanTitle(body.title),
     headers: cleanHeaders(body.headers),
-    cookie,
+    cookie: cleanCookie(body.cookie),
   };
 }
 
-module.exports = { parseHlsRequest, cleanHeaders, ALLOWED_HEADERS };
+function cleanCookie(raw) {
+  if (raw == null || raw === '') return null;
+  if (!isSafeHeaderValue(raw, MAX_COOKIE)) throw httpError(400, 'Invalid cookie value');
+  return raw.trim();
+}
+
+/**
+ * The optional extras AJBrowser adds to a plain download (POST /api/jobs) when
+ * it sends a direct video file: { title?, headers?, cookie? }. Same rules as
+ * for streams. Absent fields (the web app's own form) give empty results.
+ */
+function parseSentExtras(body) {
+  return {
+    title: cleanTitle(body?.title),
+    headers: cleanHeaders(body?.headers),
+    cookie: cleanCookie(body?.cookie),
+  };
+}
+
+module.exports = { parseHlsRequest, parseSentExtras, cleanHeaders, ALLOWED_HEADERS };
