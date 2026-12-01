@@ -25,6 +25,9 @@ app.use('/api/auth', require('./routes/auth'));
 app.use('/api/jobs', require('./routes/jobs'));
 app.use('/api/files', require('./routes/files'));
 app.use('/api/uploads', require('./routes/uploads'));
+app.use('/api/shares', require('./routes/shares'));
+// Public share links (no login): /api/s/:token and /api/s/:token/download.
+app.use('/api/s', require('./routes/publicShares'));
 
 app.use(notFound);
 app.use(errorHandler);

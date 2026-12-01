@@ -40,4 +40,15 @@ const apiLimiter = rateLimit({
   message: message('Too many requests.'),
 });
 
-module.exports = { authLimiter, jobLimiter, apiLimiter };
+// Public share links. Tokens are 256-bit, so guessing is hopeless anyway;
+// this only slows down anyone hammering bad links. Successful requests
+// (including a player's many Range requests) don't count.
+const shareLimiter = rateLimit({
+  ...base,
+  windowMs: 15 * 60 * 1000,
+  limit: 30,
+  skipSuccessfulRequests: true,
+  message: message('Too many invalid links. Try again later.'),
+});
+
+module.exports = { authLimiter, jobLimiter, apiLimiter, shareLimiter };

@@ -10,7 +10,11 @@ export default function FileList({ files, onChanged }) {
   const [preview, setPreview] = useState(null)
 
   async function remove(file) {
-    if (!window.confirm(`Delete "${file.original_name}" from the server?`)) return
+    // DELETE moves the file to the Trash (restorable from the Windows app);
+    // it is deleted for good after 30 days.
+    if (!window.confirm(`Move "${file.display_name || file.original_name}" to the Trash?
+
+It will be permanently deleted after 30 days.`)) return
     setError('')
     try {
       await api(`/files/${file.id}`, { method: 'DELETE' })

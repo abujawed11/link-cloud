@@ -4,6 +4,7 @@ const { ensureStorage } = require('./services/storageService');
 const { recoverOrphanedJobs, expireStalePaused } = require('./db/recovery');
 const queueBridge = require('./services/queueBridge');
 const uploads = require('./services/uploadService');
+const trash = require('./services/trashService');
 
 if (!env.jwtSecret || env.jwtSecret === 'change-me') {
   console.error('Set a strong JWT_SECRET in .env');
@@ -32,6 +33,11 @@ if (process.env.SKIP_RECOVERY !== 'true') {
 const sweepUploads = () => uploads.expireStale().catch((err) => console.error('Upload sweep failed:', err.message));
 sweepUploads();
 setInterval(sweepUploads, 60 * 60 * 1000).unref();
+
+// Files left in the Trash past the retention period: delete them for good.
+const sweepTrash = () => trash.purgeExpired().catch((err) => console.error('Trash sweep failed:', err.message));
+sweepTrash();
+setInterval(sweepTrash, 60 * 60 * 1000).unref();
 
 const server = app.listen(env.port, env.host, () => {
   console.log(`API listening on http://${env.host}:${env.port}`);

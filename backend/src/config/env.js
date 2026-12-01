@@ -31,6 +31,11 @@ module.exports = {
   jwtSecret: process.env.JWT_SECRET || '',
   allowRegistration: process.env.ALLOW_REGISTRATION === 'true',
   storageDir: process.env.STORAGE_DIR || './storage',
+  // Days a file stays in the Trash before it is deleted for good.
+  trashRetentionDays: num(process.env.TRASH_RETENTION_DAYS, 30) || 30,
+  // Base for share-link URLs, e.g. https://link-cloud.example.com. Empty =
+  // taken from the request (correct behind nginx with trust proxy).
+  publicBaseUrl: process.env.PUBLIC_BASE_URL || '',
 
   redis: {
     host: process.env.REDIS_HOST || '127.0.0.1',
