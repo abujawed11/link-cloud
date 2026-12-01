@@ -77,6 +77,7 @@ CREATE TABLE IF NOT EXISTS file_state (
   watched         TINYINT(1) NOT NULL DEFAULT 0,
   favorite        TINYINT(1) NOT NULL DEFAULT 0,
   last_watched_at TIMESTAMP NULL,
+  progress_updated_at DATETIME(3) NULL, -- client time of the last resume-point write (last-write-wins)
   updated_at      TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
   FOREIGN KEY (file_id) REFERENCES files(id) ON DELETE CASCADE
 );

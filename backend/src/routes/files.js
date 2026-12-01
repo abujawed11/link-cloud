@@ -1,6 +1,7 @@
 const router = require('express').Router();
 const c = require('../controllers/fileController');
 const share = require('../controllers/shareController');
+const state = require('../controllers/stateController');
 const { requireAuth, requireAuthQueryOrCookie } = require('../middleware/auth');
 
 router.get('/', requireAuth, c.list);
@@ -20,5 +21,10 @@ router.patch('/:id', requireAuth, c.rename);
 router.delete('/:id', requireAuth, c.remove);
 router.post('/:id/restore', requireAuth, c.restore);
 router.post('/:id/share', requireAuth, share.create);
+
+// Watch state (Phase 2): resume point, watched, favourite.
+router.put('/:id/state', requireAuth, state.putProgress);
+router.patch('/:id/state', requireAuth, state.patchFlags);
+router.delete('/:id/state/progress', requireAuth, state.clearProgress);
 
 module.exports = router;

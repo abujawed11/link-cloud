@@ -3,6 +3,7 @@ const env = require('../config/env');
 const trash = require('../services/trashService');
 const { sendInline, sendAttachment } = require('../services/fileSend');
 const { guessMime } = require('../utils/mimeGuess');
+const state = require('./stateController');
 
 const httpError = (status, message) => Object.assign(new Error(message), { status });
 
@@ -29,13 +30,39 @@ function toPublic(f) {
 
 exports.findOwned = findOwned;
 
+// GET /api/files[?include=state]
+// With include=state, each file has `state`: its resume point, watched and
+// favourite flags (null when it has never been played or marked).
 exports.list = async (req, res) => {
+  const includeState = String(req.query.include || '').split(',').includes('state');
+  if (!includeState) {
+    const [rows] = await pool.query(
+      `SELECT ${PUBLIC_COLUMNS}
+       FROM files WHERE user_id = ? AND deleted_at IS NULL ORDER BY id DESC`,
+      [req.user.id]
+    );
+    return res.json({ files: rows.map(toPublic) });
+  }
+
+  const fileCols = PUBLIC_COLUMNS.split(', ').map((c) => `f.${c}`).join(', ');
+  const stateCols = state.STATE_COLUMNS.split(', ').map((c) => `s.${c} AS s_${c}`).join(', ');
   const [rows] = await pool.query(
-    `SELECT ${PUBLIC_COLUMNS}
-     FROM files WHERE user_id = ? AND deleted_at IS NULL ORDER BY id DESC`,
+    `SELECT ${fileCols}, s.file_id AS s_file_id, ${stateCols}
+     FROM files f LEFT JOIN file_state s ON s.file_id = f.id
+     WHERE f.user_id = ? AND f.deleted_at IS NULL ORDER BY f.id DESC`,
     [req.user.id]
   );
-  res.json({ files: rows.map(toPublic) });
+  res.json({
+    files: rows.map((row) => {
+      const file = {};
+      const st = {};
+      for (const [key, value] of Object.entries(row)) {
+        if (key.startsWith('s_')) st[key.slice(2)] = value;
+        else file[key] = value;
+      }
+      return { ...toPublic(file), state: st.file_id ? state.toState(st) : null };
+    }),
+  });
 };
 
 exports.download = async (req, res) => {
@@ -63,7 +90,7 @@ exports.rename = async (req, res) => {
 
   await pool.query('UPDATE files SET display_name = ? WHERE id = ?', [name, file.id]);
   const [rows] = await pool.query(`SELECT ${PUBLIC_COLUMNS} FROM files WHERE id = ?`, [file.id]);
-  res.json({ file: toPublic(rows[0]) });
+  res.json({ file: { ...toPublic(rows[0]), state: await state.loadState(file.id) } });
 };
 
 // DELETE /api/files/:id             -> move to Trash
@@ -96,7 +123,7 @@ exports.restore = async (req, res) => {
   const file = await findOwned(req.params.id, req.user.id, { trashed: true });
   await pool.query('UPDATE files SET deleted_at = NULL WHERE id = ?', [file.id]);
   const [rows] = await pool.query(`SELECT ${PUBLIC_COLUMNS} FROM files WHERE id = ?`, [file.id]);
-  res.json({ file: toPublic(rows[0]) });
+  res.json({ file: { ...toPublic(rows[0]), state: await state.loadState(file.id) } });
 };
 
 // DELETE /api/files/trash
