@@ -13,6 +13,7 @@ const { pipeline } = require('stream/promises');
 const pool = require('../config/db');
 const env = require('../config/env');
 const storage = require('./storageService');
+const storyboards = require('../queues/storyboardQueue');
 const { safeGet } = require('./httpClient');
 const { httpError } = require('./ssrfGuard');
 const { explainRemoteError } = require('./remoteErrors');
@@ -596,6 +597,7 @@ async function run(job, reporter = { progress() {} }) {
       [job.user_id, originalName, storedName, received, mimeType, job.url]
     );
     storedName = null; // the file row owns it now
+    await storyboards.autoEnqueue(result.insertId, mimeType, originalName); // seek-bar previews; never throws
 
     const doneSnapshot = {
       id: job.id,

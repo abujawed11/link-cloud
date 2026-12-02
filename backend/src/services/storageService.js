@@ -118,6 +118,25 @@ async function removeJobTempDir(jobId) {
   await fs.promises.rm(jobTempDir(jobId), { recursive: true, force: true });
 }
 
+// Seek-bar preview thumbnails for one file (see services/storyboardService.js).
+// Keyed by the numeric file id only, so no file name ever reaches this path.
+// Dot-prefixed like .tmp, so it can't clash with a stored file.
+function storyboardDir(fileId) {
+  const id = Number(fileId);
+  if (!Number.isInteger(id) || id <= 0) throw new Error('Invalid file id');
+  return path.join(storageRoot, '.storyboards', String(id));
+}
+
+// Where a storyboard is built before it is swapped into place.
+function storyboardTempDir(fileId) {
+  return `${storyboardDir(fileId)}.tmp`;
+}
+
+async function removeStoryboard(fileId) {
+  await fs.promises.rm(storyboardDir(fileId), { recursive: true, force: true });
+  await fs.promises.rm(storyboardTempDir(fileId), { recursive: true, force: true });
+}
+
 async function removeFile(storedName) {
   try {
     await fs.promises.unlink(filePath(storedName));
@@ -139,4 +158,7 @@ module.exports = {
   storageRoot,
   jobTempDir,
   removeJobTempDir,
+  storyboardDir,
+  storyboardTempDir,
+  removeStoryboard,
 };

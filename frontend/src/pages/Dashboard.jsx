@@ -59,7 +59,23 @@ export default function Dashboard({ user, onLogout, onUnauthorized }) {
     [loadJobs, loadFiles]
   )
 
-  useJobStream(applyProgress)
+  // Seek-bar preview progress: patch the file in place.
+  const applyStoryboard = useCallback((snap) => {
+    setFiles((current) =>
+      current.map((f) =>
+        Number(f.id) === Number(snap.file_id)
+          ? {
+              ...f,
+              storyboard_status: snap.status,
+              storyboard_progress: snap.progress ?? 0,
+              storyboard_error: snap.error ?? null,
+            }
+          : f
+      )
+    )
+  }, [])
+
+  useJobStream(applyProgress, applyStoryboard)
 
   useEffect(() => {
     loadJobs()
@@ -83,7 +99,7 @@ export default function Dashboard({ user, onLogout, onUnauthorized }) {
       <UploadPanel usage={usage} onUploaded={loadFiles} onUnauthorized={onUnauthorized} />
       <UsageBar usage={usage} />
       <JobList jobs={jobs} onChanged={loadJobs} />
-      <FileList files={files} onChanged={loadFiles} />
+      <FileList files={files} onChanged={loadFiles} onFileUpdated={applyStoryboard} />
     </main>
   )
 }

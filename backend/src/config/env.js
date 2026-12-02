@@ -107,6 +107,12 @@ module.exports = {
     segmentAttempts: num(process.env.HLS_SEGMENT_ATTEMPTS, 3) || 3,
   },
 
+  // Seek-bar preview thumbnails, made by the worker with FFmpeg (it uses
+  // hls.ffmpegPath above) - see services/storyboardService.js.
+  storyboards: {
+    ffprobePath: process.env.FFPROBE_PATH || 'ffprobe',
+  },
+
   // Allow downloads from private/loopback addresses (development only).
   allowPrivateTargets: process.env.ALLOW_PRIVATE_TARGETS === 'true',
 };

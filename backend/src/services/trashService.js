@@ -7,11 +7,15 @@
 const pool = require('../config/db');
 const env = require('../config/env');
 const storage = require('./storageService');
+const storyboards = require('../queues/storyboardQueue');
 
 // Removes the file from disk, then its row (cascades to file_state,
 // list_items and share_links).
 async function purge(file) {
   await storage.removeFile(file.stored_name);
+  // Its seek-bar previews too (a job still running notices the row is gone).
+  await storyboards.cancelStoryboard(file.id).catch(() => {});
+  await storage.removeStoryboard(file.id).catch(() => {});
   await pool.query('DELETE FROM files WHERE id = ?', [file.id]);
 }
 

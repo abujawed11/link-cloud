@@ -2,7 +2,9 @@ const router = require('express').Router();
 const c = require('../controllers/fileController');
 const share = require('../controllers/shareController');
 const state = require('../controllers/stateController');
+const storyboard = require('../controllers/storyboardController');
 const { requireAuth, requireAuthQueryOrCookie } = require('../middleware/auth');
+const { storyboardLimiter } = require('../middleware/rateLimit');
 
 router.get('/', requireAuth, c.list);
 
@@ -11,6 +13,13 @@ router.get('/', requireAuth, c.list);
 router.get('/trash', requireAuth, c.listTrash);
 router.delete('/trash', requireAuth, c.emptyTrash);
 router.post('/bulk', requireAuth, c.bulk);
+
+// Seek-bar preview thumbnails ("storyboards"). Fixed paths before /:id too.
+router.get('/storyboards/active', requireAuth, storyboard.active);
+router.post('/storyboards/generate-missing', requireAuth, storyboardLimiter, storyboard.generateMissing);
+router.post('/:id/storyboard', requireAuth, storyboardLimiter, storyboard.generate);
+router.get('/:id/storyboard', requireAuth, storyboard.manifest);
+router.get('/:id/storyboard/:sheet', requireAuth, storyboard.sheet);
 
 router.get('/:id/download', requireAuth, c.download);
 // Accepts ?token= as well as the cookie - see requireAuthQueryOrCookie's

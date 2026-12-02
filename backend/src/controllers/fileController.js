@@ -22,13 +22,17 @@ async function findOwned(id, userId, { trashed = false } = {}) {
   return rows[0];
 }
 
-const PUBLIC_COLUMNS = 'id, original_name, display_name, size_bytes, mime_type, source_url, created_at';
+const PUBLIC_COLUMNS =
+  'id, original_name, display_name, size_bytes, mime_type, source_url, created_at, ' +
+  'storyboard_status, storyboard_progress, storyboard_error';
 
 function toPublic(f) {
   return { ...f, mime_type: guessMime(f.mime_type, f.original_name) };
 }
 
 exports.findOwned = findOwned;
+exports.PUBLIC_COLUMNS = PUBLIC_COLUMNS;
+exports.toPublic = toPublic;
 
 // GET /api/files[?include=state]
 // With include=state, each file has `state`: its resume point, watched and

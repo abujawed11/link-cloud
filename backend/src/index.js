@@ -3,6 +3,7 @@ const app = require('./app');
 const { ensureStorage } = require('./services/storageService');
 const { recoverOrphanedJobs, expireStalePaused } = require('./db/recovery');
 const queueBridge = require('./services/queueBridge');
+const storyboardEvents = require('./services/storyboardEvents');
 const uploads = require('./services/uploadService');
 const trash = require('./services/trashService');
 
@@ -18,6 +19,8 @@ ensureStorage();
 
 // Forward the worker's progress pushes (via BullMQ) into this process's SSE bus.
 queueBridge.start();
+// Same for storyboard (seek-bar preview) progress.
+storyboardEvents.start();
 
 // Reconcile DB rows against the queue: see db/recovery.js for why this is no
 // longer "every downloading row is dead" like it was before the worker split out.

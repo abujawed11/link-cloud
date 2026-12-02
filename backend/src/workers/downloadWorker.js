@@ -12,6 +12,7 @@ const downloadService = require('../services/downloadService');
 const hlsDownloadService = require('../services/hls/hlsDownloadService');
 const jobSecrets = require('../services/jobSecrets');
 const activeJobs = require('../services/activeJobs');
+const storyboardWorker = require('./storyboardWorker');
 
 if (env.allowPrivateTargets && env.nodeEnv === 'production') {
   console.error('ALLOW_PRIVATE_TARGETS must not be enabled in production (SSRF risk)');
@@ -22,6 +23,9 @@ ensureStorage();
 // So a cancel/pause request from the API process (same box or not) reaches
 // whichever attempt of whichever job is actually running here.
 const stopListeningForSignals = activeJobs.listenForSignals();
+
+// Seek-bar preview thumbnails: their own queue, run from this same process.
+const stopStoryboards = storyboardWorker.start();
 
 const worker = new Worker(
   QUEUE_NAME,
@@ -137,7 +141,7 @@ console.log(`Download worker started (concurrency ${env.queue.maxConcurrentGloba
 async function shutdown() {
   console.log('Worker shutting down...');
   stopListeningForSignals();
-  await worker.close();
+  await Promise.all([worker.close(), stopStoryboards()]);
   process.exit(0);
 }
 process.on('SIGTERM', shutdown);

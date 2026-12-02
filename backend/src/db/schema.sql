@@ -22,6 +22,11 @@ CREATE TABLE IF NOT EXISTS files (
   created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
   -- Set while the file is in the Trash; purged after the retention period.
   deleted_at TIMESTAMP NULL,
+  -- Seek-bar preview thumbnails (see migrations/006): files on disk in
+  -- storage/.storyboards/<id>/, these track their generation.
+  storyboard_status ENUM('none','queued','processing','ready','failed') NOT NULL DEFAULT 'none',
+  storyboard_progress TINYINT UNSIGNED NOT NULL DEFAULT 0,
+  storyboard_error VARCHAR(255) NULL,
   FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE,
   INDEX idx_files_user_deleted (user_id, deleted_at)
 );

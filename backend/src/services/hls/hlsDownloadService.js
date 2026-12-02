@@ -24,6 +24,7 @@ const { spawn } = require('child_process');
 const pool = require('../../config/db');
 const env = require('../../config/env');
 const storage = require('../storageService');
+const storyboards = require('../../queues/storyboardQueue');
 const activeJobs = require('../activeJobs');
 const { safeGet } = require('../httpClient');
 const { httpError } = require('../ssrfGuard');
@@ -463,6 +464,8 @@ async function run(job, reporter = { progress() {} }) {
       await storage.removeFile(storedName).catch(() => {});
       throw err;
     }
+
+    await storyboards.autoEnqueue(fileId, result.mime, originalName); // seek-bar previews; never throws
 
     const done = {
       id: job.id,

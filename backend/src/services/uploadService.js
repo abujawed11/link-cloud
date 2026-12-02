@@ -25,6 +25,7 @@ const { pipeline } = require('stream/promises');
 const pool = require('../config/db');
 const env = require('../config/env');
 const storage = require('./storageService');
+const storyboards = require('../queues/storyboardQueue');
 const { userUsageBytes } = require('./downloadService');
 const { httpError } = require('./ssrfGuard');
 const { guessMime } = require('../utils/mimeGuess');
@@ -158,8 +159,11 @@ async function finish(row) {
     throw err;
   }
   await pool.query("UPDATE uploads SET status = 'done', file_id = ? WHERE id = ?", [fileId, row.id]);
+  await storyboards.autoEnqueue(fileId, row.mime_type, row.original_name); // seek-bar previews; never throws
   const [files] = await pool.query(
-    'SELECT id, original_name, size_bytes, mime_type, source_url, created_at FROM files WHERE id = ?',
+    `SELECT id, original_name, size_bytes, mime_type, source_url, created_at,
+            storyboard_status, storyboard_progress, storyboard_error
+     FROM files WHERE id = ?`,
     [fileId]
   );
   return files[0];

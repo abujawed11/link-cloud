@@ -41,7 +41,14 @@ export default function MediaPlayer({ file, onClose }) {
           </div>
         </div>
         <div className="player-body">
-          {isVideo && <VideoPlayer src={src} />}
+          {isVideo && (
+            <VideoPlayer
+              src={src}
+              fileId={file.id}
+              storyboardStatus={file.storyboard_status}
+              storyboardProgress={file.storyboard_progress}
+            />
+          )}
           {isAudio && (
             <audio className="player-media player-audio" src={src} controls autoPlay>
               Your browser does not support audio playback.

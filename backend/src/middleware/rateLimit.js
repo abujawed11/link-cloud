@@ -29,6 +29,15 @@ const jobLimiter = rateLimit({
   message: message('Too many downloads started. Wait a few minutes.'),
 });
 
+// "Generate storyboard" / "Generate all missing": each queues FFmpeg work.
+const storyboardLimiter = rateLimit({
+  ...base,
+  windowMs: 10 * 60 * 1000,
+  limit: 60,
+  keyGenerator: (req) => (req.user ? `u${req.user.id}` : ipKeyGenerator(req.ip)),
+  message: message('Too many storyboard requests. Wait a few minutes.'),
+});
+
 // Broad backstop for everything else. Upload pieces are exempt: a fast upload
 // sends many 8 MB pieces a minute, and each one is authenticated anyway.
 const UPLOAD_PIECE = /^\/api\/uploads\/[a-f0-9]{32}\/chunk(\?|$)/;
@@ -51,4 +60,4 @@ const shareLimiter = rateLimit({
   message: message('Too many invalid links. Try again later.'),
 });
 
-module.exports = { authLimiter, jobLimiter, apiLimiter, shareLimiter };
+module.exports = { authLimiter, jobLimiter, apiLimiter, shareLimiter, storyboardLimiter };

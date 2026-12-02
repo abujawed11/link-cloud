@@ -3,6 +3,7 @@ const env = require('../config/env');
 const downloadService = require('../services/downloadService');
 const storage = require('../services/storageService');
 const events = require('../services/jobEvents');
+const storyboardEvents = require('../services/storyboardEvents');
 const activeJobs = require('../services/activeJobs');
 const { addDownloadJob, getBullJob } = require('../queues/downloadQueue');
 const { assertUrlAllowed, httpError } = require('../services/ssrfGuard');
@@ -301,11 +302,22 @@ function stream(req, res, jobId) {
   }
 
   const unsubscribe = events.subscribe(req.user.id, send);
+  // The all-jobs stream (the dashboard's) also carries storyboard progress, as
+  // its own event name so clients never mix it up with download jobs.
+  const unsubscribeStoryboards = jobId
+    ? () => {}
+    : storyboardEvents.subscribe(req.user.id, (snap) => {
+        res.write(`event: storyboard
+data: ${JSON.stringify(snap)}
+
+`);
+      });
   const heartbeat = setInterval(() => res.write(': ping\n\n'), 25000);
 
   const close = () => {
     clearInterval(heartbeat);
     unsubscribe();
+    unsubscribeStoryboards();
     res.end();
   };
   req.on('close', close);

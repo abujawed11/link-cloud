@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
+import { getStoryboard, storyboardSheetUrl } from '../api/client'
 
 const RATES = [0.5, 0.75, 1, 1.25, 1.5, 2]
 const SKIP_SECONDS = 10
@@ -97,7 +98,44 @@ function Icon({ name }) {
   }
 }
 
-export default function VideoPlayer({ src, poster, autoPlay = true }) {
+// Seek-bar preview frames ("storyboard"), see
+// link-cloud-windows/docs/seek-preview-thumbnails.md. Loads the manifest once
+// the server says it is ready (also mid-playback) and warms the browser cache
+// with the sprite sheets.
+function useStoryboard(fileId, status) {
+  const [manifest, setManifest] = useState(null)
+  const ready = status === 'ready'
+  useEffect(() => {
+    setManifest(null)
+    if (!fileId || !ready) return undefined
+    let cancelled = false
+    getStoryboard(fileId)
+      .then((m) => {
+        if (cancelled || !m || !m.count || !m.sheets) return
+        setManifest(m)
+        for (let i = 0; i < m.sheets; i++) new Image().src = storyboardSheetUrl(fileId, i)
+      })
+      .catch(() => {})
+    return () => {
+      cancelled = true
+    }
+  }, [fileId, ready])
+  return manifest
+}
+
+// The tile for a time: which sheet, and the background offset inside it.
+function tileAt(m, seconds) {
+  const index = Math.min(Math.max(Math.floor(seconds / m.intervalSec), 0), m.count - 1)
+  const perSheet = m.columns * m.rows
+  const cell = index % perSheet
+  return {
+    sheet: Math.floor(index / perSheet),
+    x: (cell % m.columns) * m.tileWidth,
+    y: Math.floor(cell / m.columns) * m.tileHeight,
+  }
+}
+
+export default function VideoPlayer({ src, poster, autoPlay = true, fileId, storyboardStatus, storyboardProgress }) {
   const videoRef = useRef(null)
   const containerRef = useRef(null)
   const hideTimer = useRef(null)
@@ -332,6 +370,16 @@ export default function VideoPlayer({ src, poster, autoPlay = true }) {
     [togglePlay, skip, changeVolume, volume, toggleMute, toggleFullscreen, wake]
   )
 
+  const storyboard = useStoryboard(fileId, storyboardStatus)
+  const [hover, setHover] = useState(null) // { x, width, time } over the seek bar
+
+  function onSeekHover(e) {
+    if (!duration) return
+    const rect = e.currentTarget.getBoundingClientRect()
+    const x = Math.min(Math.max(e.clientX - rect.left, 0), rect.width)
+    setHover({ x, width: rect.width, time: (x / rect.width) * duration })
+  }
+
   const progressPct = duration ? (currentTime / duration) * 100 : 0
   const bufferedPct = duration ? (buffered / duration) * 100 : 0
 
@@ -379,7 +427,9 @@ export default function VideoPlayer({ src, poster, autoPlay = true }) {
 
       {!errorMsg && (
         <div className="vp-bar">
-          <div className="vp-seek">
+          <div className="vp-seek" onMouseMove={onSeekHover} onMouseLeave={() => setHover(null)}>
+            {hover && <SeekTip hover={hover} fileId={fileId} storyboard={storyboard}
+              status={storyboardStatus} progress={storyboardProgress} />}
             <div className="vp-seek-track">
               <div className="vp-seek-buffered" style={{ width: `${bufferedPct}%` }} />
               <div className="vp-seek-played" style={{ width: `${progressPct}%` }} />
@@ -476,6 +526,33 @@ export default function VideoPlayer({ src, poster, autoPlay = true }) {
           </div>
         </div>
       )}
+    </div>
+  )
+}
+
+// Hover card above the seek bar: the preview frame (when the video has a
+// storyboard), the time, and "Previews 42%" while one is being made.
+function SeekTip({ hover, fileId, storyboard, status, progress }) {
+  const tile = storyboard ? tileAt(storyboard, hover.time) : null
+  const statusText =
+    status === 'processing' ? `Previews ${progress || 0}%` : status === 'queued' ? 'Previews queued' : null
+  const half = tile ? storyboard.tileWidth / 2 + 4 : 32
+  const left = Math.min(Math.max(hover.x, half), Math.max(hover.width - half, half))
+  return (
+    <div className="vp-seek-tip" style={{ left }}>
+      {tile && (
+        <div
+          className="vp-seek-frame"
+          style={{
+            width: storyboard.tileWidth,
+            height: storyboard.tileHeight,
+            backgroundImage: `url(${storyboardSheetUrl(fileId, tile.sheet)})`,
+            backgroundPosition: `-${tile.x}px -${tile.y}px`,
+          }}
+        />
+      )}
+      <span className="vp-seek-time">{formatTime(hover.time)}</span>
+      {statusText && <span className="vp-seek-sbstatus">{statusText}</span>}
     </div>
   )
 }
