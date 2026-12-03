@@ -32,3 +32,12 @@ export function formatDuration(seconds) {
   const h = Math.floor(m / 60)
   return `${h}h ${m % 60}m`
 }
+
+/** "already on R2 (2), local file is missing (1)" */
+export function summarizeSkipped(skipped) {
+  const counts = {}
+  for (const s of skipped) counts[s.reason] = (counts[s.reason] || 0) + 1
+  return Object.entries(counts)
+    .map(([reason, n]) => `${reason} (${n})`)
+    .join(', ')
+}

@@ -1,6 +1,6 @@
 # Cloudflare R2 Storage – Implementation Plan
 
-Status: **steps 1–5 of 8 built** (see section 15 for what is done, how it differs from the original plan, and what is still open). The whole server side is complete: new files and their storyboards go to R2 automatically, existing files can be moved by hand (API and CLI), and everything is served from and purged from R2. Left: frontend (6), docs (7), real testing (8). Not yet tested against real MySQL, Redis or R2. **Migration 007 is required** before running this code.
+Status: **steps 1–6 of 8 built** (see section 15 for what is done, how it differs from the original plan, and what is still open). Server and web app are complete: new files and their storyboards go to R2 automatically, existing files can be moved from the web app or the CLI, and the web app shows where each file lives with live upload progress. Left: docs (7) and real testing (8). Not yet tested against real MySQL, Redis or R2. **Migration 007 is required** before running this code.
 
 ## 1. Goal
 
@@ -199,7 +199,7 @@ The default is `--dry-run`, so running it by accident does nothing.
 3. ✅ `fileSend` redirect and proxy modes; trash purge and restore.
 4. ✅ Storyboards: manifest in the DB, upload sheets, proxy sheets, regenerate from R2. (Starting the video's upload once the storyboard finishes was already built in step 2.)
 5. ✅ Manual migration: service, API routes, CLI with dry-run.
-6. Frontend: badges, actions, summary panel, player reload on error.
+6. ✅ Frontend: badges, actions, summary panel, player reload on error.
 7. Docs: `.env.example`, `DEPLOY.md`, `DATABASE.md`.
 8. Testing (section 13).
 
@@ -340,6 +340,31 @@ Tested with stubs:
 
 **Not run:** the HTTP routes themselves (only syntax-checked), and `--copy`/`--move` waiting, which needs a real worker.
 
+### Step 6: done
+**Server (for live progress)**
+| File (under `backend/`) | What was done |
+|---|---|
+| `src/services/r2Events.js` | New, like `storyboardEvents.js`. Forwards the worker's `job.updateProgress` snapshots (`{file_id, user_id, status: 'uploading' \| 'r2' \| 'local', progress, error}`) to SSE subscribers and keeps live percentages in memory. `withLive(row)` adds `r2_progress` to `'queued'`/`'uploading'` rows |
+| `src/index.js` | Starts `r2Events` |
+| `src/controllers/jobController.js` | The dashboard's `/api/jobs/events` stream also sends `event: r2` (not on per-job streams) |
+| `src/controllers/fileController.js` | `toPublic` adds `r2_progress` through `r2Events.withLive`, so file listings show live upload percentages |
+
+**Web app**
+| File (under `frontend/src/`) | What was done |
+|---|---|
+| `api/client.js` | `queueToR2`, `queueManyToR2`, `queueAllLocalToR2`, `deleteLocalCopy`, `getR2Summary` |
+| `hooks/useJobStream.js` | Third handler for `r2` events |
+| `components/StoragePanel.jsx` | New, under the UsageBar. Local / Uploading / R2 counts and sizes, failed-upload and local-spare hints, **Move all to R2** behind a confirmation with count and size. **Hidden when the server has no R2 keys** (`r2_configured: false`) or no R2 support (404) |
+| `components/FileList.jsx` | Storage badge per file: Local, Local · R2 upload failed (error on hover), Waiting for R2, Uploading to R2 N% (with a progress line), R2, R2 + local copy. A **Storage ▾** menu per file: Move to R2, Copy to R2 (keep local), Retry R2 upload (repeats the earlier Move/Copy choice), Delete local copy (with confirmation). **Checkboxes + bulk bar** (Select all, Move selected (confirmation), Copy selected, Clear) with a "Queued N, skipped M: reasons" notice. All R2 controls only appear when R2 is configured |
+| `pages/Dashboard.jsx` | Loads the summary with the file list; applies live `r2` events (and reloads the list and totals when an upload finishes or gives up); polls the file list every 16 s while any file is waiting or uploading, as a fallback for a dropped stream |
+| `components/VideoPlayer.jsx` | On a network/source error (not a decode error), saves the position and play state, calls `load()` to fetch `/stream` again (which hands out a fresh signed link), then seeks back and resumes. At most once per 20 s, so a file that really can't play still shows its error |
+| `utils/format.js` | `summarizeSkipped(skipped)` → "already on R2 (2), local file is missing (1)" |
+| `App.css` | Badge, bulk bar, checkbox, secondary button and drop-down menu styles, using the existing colour variables (light and dark) |
+
+Checked: `oxlint` (no new warnings; 3 earlier ones remain) and `vite build` pass; backend files pass `node --check`. **Not yet viewed in a browser** or run against a real server.
+
+The web app had no multi-select before (the plan assumed one); the checkboxes and bulk bar are new.
+
 ### Changes from the plan
 1. **`'queued'` state added** to `storage_location`. Every new file is marked `'queued'` right away (when R2 is on), instead of the storyboard queuing the upload when it finishes. The video's upload job waits for the storyboard itself. Why: if Redis lost the job, the intent was gone. A manual "Generate now" also could not tell a new file from an existing one, so it could have moved an existing file automatically. Recovery now uses `'queued'`/`'uploading'` rows.
 2. **`r2_keep_local` column added.** "Copy to R2 (keep local)" is stored on the row instead of in job data (`{deleteLocal}`), so it survives a lost job. On an `'r2'` row it means a local spare exists. Step 5 uses it for **Delete local copy**.
@@ -354,7 +379,8 @@ Tested with stubs:
 - **Optional, not built:** `routes/health.js` reporting R2 reachability and the number of files waiting to upload (section 6).
 - ~~Step 4, Generate now during an upload, and regenerating from R2~~: done (hard link, R2 download).
 - ~~Step 5~~: done. `--storyboards` covers files on R2 whose storyboard is still on local disk (made before step 4); files moved through the worker take theirs along.
-- **Step 6:** the API already returns `storage_location`, `r2_error` and `r2_keep_local` and has every route the UI needs. Still needed: live upload progress over SSE (`r2Events.js`, see below), badges, menus, bulk bar, summary panel, player reload on error.
+- ~~Step 6~~: done.
+- **Windows player phase 2 (section 14.2):** `GET /api/files/r2/active` is not built yet. The file listing already includes `r2_progress`, so it is optional.
 - **Step 6:** forward upload progress to SSE. The worker already reports `{file_id, user_id, status, progress, error}` through `job.updateProgress`, and `createQueueEvents()` exists; an `r2Events.js` like `storyboardEvents.js` is still needed.
 - **Before turning R2 on:** apply migration 007, and test steps 1–2 against real Redis, MySQL and an R2 bucket.
 

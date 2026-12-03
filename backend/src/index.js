@@ -4,6 +4,7 @@ const { ensureStorage } = require('./services/storageService');
 const { recoverOrphanedJobs, expireStalePaused } = require('./db/recovery');
 const queueBridge = require('./services/queueBridge');
 const storyboardEvents = require('./services/storyboardEvents');
+const r2Events = require('./services/r2Events');
 const uploads = require('./services/uploadService');
 const trash = require('./services/trashService');
 const r2 = require('./services/r2Service');
@@ -24,6 +25,8 @@ r2.startupCheck('api');
 queueBridge.start();
 // Same for storyboard (seek-bar preview) progress.
 storyboardEvents.start();
+// And R2 upload progress.
+r2Events.start();
 
 // Reconcile DB rows against the queue: see db/recovery.js for why this is no
 // longer "every downloading row is dead" like it was before the worker split out.

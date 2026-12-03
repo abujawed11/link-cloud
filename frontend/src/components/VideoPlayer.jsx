@@ -4,6 +4,9 @@ import { getStoryboard, storyboardSheetUrl } from '../api/client'
 const RATES = [0.5, 0.75, 1, 1.25, 1.5, 2]
 const SKIP_SECONDS = 10
 const HIDE_DELAY_MS = 2800
+// At most one automatic reload of the stream per this long, so a file that
+// genuinely can't play shows its error instead of reloading forever.
+const RETRY_GAP_MS = 20000
 
 function formatTime(sec) {
   if (!Number.isFinite(sec) || sec < 0) return '0:00'
@@ -141,6 +144,10 @@ export default function VideoPlayer({ src, poster, autoPlay = true, fileId, stor
   const hideTimer = useRef(null)
   const scrubbingRef = useRef(false)
   const playingRef = useRef(false)
+  // Recovery from a lost stream (e.g. an R2 signed link that expired while
+  // paused): where to pick up after reloading /stream, and when we last tried.
+  const resumeRef = useRef(null)
+  const lastRetryRef = useRef(0)
 
   const [playing, setPlaying] = useState(false)
   const [ended, setEnded] = useState(false)
@@ -240,8 +247,26 @@ export default function VideoPlayer({ src, poster, autoPlay = true, fileId, stor
       }
     }
     const onError = () => {
+      // Network/source errors: reload /stream once (it hands out a fresh link)
+      // and seek back. Decode errors (3) mean the format itself won't play.
+      const code = v.error?.code
+      const now = Date.now()
+      if (code !== 3 && now - lastRetryRef.current > RETRY_GAP_MS) {
+        lastRetryRef.current = now
+        resumeRef.current = { time: v.currentTime || resumeRef.current?.time || 0, play: playingRef.current }
+        setLoading(true)
+        v.load()
+        return
+      }
       setLoading(false)
       setErrorMsg("Can't play this file in the browser. Try Download instead.")
+    }
+    const onResume = () => {
+      const resume = resumeRef.current
+      if (!resume) return
+      resumeRef.current = null
+      if (resume.time) v.currentTime = resume.time
+      if (resume.play) v.play().catch(() => {})
     }
     const onVolumeChange = () => {
       setVolume(v.volume)
@@ -259,6 +284,7 @@ export default function VideoPlayer({ src, poster, autoPlay = true, fileId, stor
     v.addEventListener('canplay', onCanPlay)
     v.addEventListener('progress', onProgress)
     v.addEventListener('error', onError)
+    v.addEventListener('loadedmetadata', onResume)
     v.addEventListener('volumechange', onVolumeChange)
 
     return () => {
@@ -273,6 +299,7 @@ export default function VideoPlayer({ src, poster, autoPlay = true, fileId, stor
       v.removeEventListener('canplay', onCanPlay)
       v.removeEventListener('progress', onProgress)
       v.removeEventListener('error', onError)
+      v.removeEventListener('loadedmetadata', onResume)
       v.removeEventListener('volumechange', onVolumeChange)
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps

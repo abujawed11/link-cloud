@@ -2,19 +2,22 @@ import { useEffect, useRef } from 'react'
 
 /**
  * Subscribe to /api/jobs/events (Server-Sent Events) for live download progress,
- * and - as `storyboard` events on the same stream - seek-bar preview progress
- * ({ file_id, status, progress, error }).
+ * plus two more event types on the same stream:
+ *  - `storyboard`: seek-bar preview progress ({ file_id, status, progress, error })
+ *  - `r2`: R2 upload progress ({ file_id, status: 'uploading' | 'r2' | 'local', progress, error })
  * The browser reconnects on its own; polling stays in place as a fallback, so a
  * dropped stream only means slower updates, never a stuck progress bar.
  */
-export default function useJobStream(onProgress, onStoryboard) {
+export default function useJobStream(onProgress, onStoryboard, onR2) {
   const handler = useRef(onProgress)
   const storyboardHandler = useRef(onStoryboard)
+  const r2Handler = useRef(onR2)
 
   useEffect(() => {
     handler.current = onProgress
     storyboardHandler.current = onStoryboard
-  }, [onProgress, onStoryboard])
+    r2Handler.current = onR2
+  }, [onProgress, onStoryboard, onR2])
 
   useEffect(() => {
     let source
@@ -33,6 +36,7 @@ export default function useJobStream(onProgress, onStoryboard) {
       })
     listen('progress', handler)
     listen('storyboard', storyboardHandler)
+    listen('r2', r2Handler)
     return () => source.close()
   }, [])
 }

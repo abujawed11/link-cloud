@@ -1,10 +1,11 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
-import { api } from '../api/client'
+import { api, getR2Summary } from '../api/client'
 import UrlForm from '../components/UrlForm'
 import UploadPanel from '../components/UploadPanel'
 import JobList from '../components/JobList'
 import FileList from '../components/FileList'
 import UsageBar from '../components/UsageBar'
+import StoragePanel from '../components/StoragePanel'
 import useJobStream from '../hooks/useJobStream'
 
 // SSE carries live progress; polling is the fallback and also catches rows that
@@ -15,16 +16,27 @@ export default function Dashboard({ user, onLogout, onUnauthorized }) {
   const [jobs, setJobs] = useState([])
   const [files, setFiles] = useState([])
   const [usage, setUsage] = useState(null)
+  const [r2Summary, setR2Summary] = useState(null)
   const doneCount = useRef(0)
+
+  // Local vs R2 totals. A server without R2 support (404) just shows no panel.
+  const loadSummary = useCallback(async () => {
+    try {
+      setR2Summary(await getR2Summary())
+    } catch {
+      setR2Summary(null)
+    }
+  }, [])
 
   const loadFiles = useCallback(async () => {
     try {
       setFiles((await api('/files')).files)
       setUsage(await api('/jobs/usage'))
+      loadSummary()
     } catch (err) {
       if (err.status === 401) onUnauthorized()
     }
-  }, [onUnauthorized])
+  }, [onUnauthorized, loadSummary])
 
   const loadJobs = useCallback(async () => {
     try {
@@ -75,7 +87,34 @@ export default function Dashboard({ user, onLogout, onUnauthorized }) {
     )
   }, [])
 
-  useJobStream(applyProgress, applyStoryboard)
+  // R2 upload progress: patch the file in place; when one finishes or gives
+  // up, reload so the totals (and r2_keep_local) are exact.
+  const applyR2 = useCallback(
+    (snap) => {
+      setFiles((current) =>
+        current.map((f) => {
+          if (Number(f.id) !== Number(snap.file_id)) return f
+          if (snap.status === 'uploading') {
+            return { ...f, storage_location: 'uploading', r2_progress: snap.progress ?? 0, r2_error: snap.error ?? null }
+          }
+          return { ...f, storage_location: snap.status, r2_progress: undefined, r2_error: snap.error ?? null }
+        })
+      )
+      if (snap.status === 'r2' || snap.status === 'local') loadFiles()
+    },
+    [loadFiles]
+  )
+
+  useJobStream(applyProgress, applyStoryboard, applyR2)
+
+  // Fallback for a dropped stream: while any file waits for or is uploading
+  // to R2, refresh the list now and then so its badge can't get stuck.
+  const r2Busy = files.some((f) => f.storage_location === 'queued' || f.storage_location === 'uploading')
+  useEffect(() => {
+    if (!r2Busy) return undefined
+    const timer = setInterval(loadFiles, POLL_MS * 2)
+    return () => clearInterval(timer)
+  }, [r2Busy, loadFiles])
 
   useEffect(() => {
     loadJobs()
@@ -98,8 +137,15 @@ export default function Dashboard({ user, onLogout, onUnauthorized }) {
       <UrlForm onCreated={loadJobs} usage={usage} />
       <UploadPanel usage={usage} onUploaded={loadFiles} onUnauthorized={onUnauthorized} />
       <UsageBar usage={usage} />
+      <StoragePanel summary={r2Summary} onChanged={loadFiles} />
       <JobList jobs={jobs} onChanged={loadJobs} />
-      <FileList files={files} onChanged={loadFiles} onFileUpdated={applyStoryboard} />
+      <FileList
+        files={files}
+        onChanged={loadFiles}
+        onFileUpdated={applyStoryboard}
+        r2Configured={!!r2Summary?.r2_configured}
+        onStorageChanged={loadFiles}
+      />
     </main>
   )
 }

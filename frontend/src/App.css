@@ -734,3 +734,92 @@ button.link {
   opacity: 0.7;
   padding: 0 4px;
 }
+
+/* ───── Cloudflare R2 storage ───── */
+.st-badge {
+  font-size: 0.75rem;
+  padding: 0.05rem 0.45rem;
+  border-radius: 999px;
+  border: 1px solid var(--border);
+  white-space: nowrap;
+}
+.st-local {
+  color: var(--muted);
+}
+.st-uploading {
+  color: var(--accent);
+  border-color: var(--accent);
+}
+.st-r2 {
+  color: var(--ok);
+  border-color: var(--ok);
+}
+.st-failed {
+  color: var(--danger);
+  border-color: var(--danger);
+  cursor: help;
+}
+.st-progress > div {
+  background: var(--accent);
+}
+.storage-grid {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem 1.5rem;
+  font-size: 0.9rem;
+}
+.bulk-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.75rem;
+  flex-wrap: wrap;
+  min-height: 2.2rem;
+}
+/* Checkboxes must not take the global input styling (flex: 1, padding). */
+.bulk-bar input[type='checkbox'],
+.item-check {
+  flex: 0 0 auto;
+  width: auto;
+  padding: 0;
+  margin: 0;
+}
+.btn-secondary,
+button.btn-secondary {
+  background: transparent;
+  color: var(--accent);
+  border: 1px solid var(--accent);
+}
+.menu {
+  position: relative;
+}
+.menu > summary {
+  list-style: none;
+}
+.menu > summary::-webkit-details-marker {
+  display: none;
+}
+.menu-items {
+  position: absolute;
+  right: 0;
+  top: calc(100% + 4px);
+  z-index: 10;
+  display: flex;
+  flex-direction: column;
+  min-width: 13rem;
+  padding: 0.3rem;
+  background: var(--card);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  box-shadow: 0 6px 20px rgba(0, 0, 0, 0.15);
+}
+.menu-items button {
+  background: none;
+  color: var(--text);
+  text-align: left;
+  padding: 0.45rem 0.6rem;
+  border-radius: 6px;
+}
+.menu-items button:hover {
+  background: var(--bg);
+}

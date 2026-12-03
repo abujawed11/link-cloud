@@ -39,3 +39,33 @@ export async function getStoryboard(fileId) {
 }
 
 export const storyboardSheetUrl = (fileId, sheet) => `/api/files/${fileId}/storyboard/${sheet}.jpg`
+
+// ───── Cloudflare R2 storage ─────
+// See R2_PLAN.md. Move = upload, verify, delete the local copy;
+// Copy = upload, verify, keep the local copy. The worker does the upload;
+// these calls queue it.
+
+/** Move (deleteLocal true) or Copy one file to R2. Also used as Retry. Returns the updated file. */
+export async function queueToR2(fileId, deleteLocal) {
+  return (await api(`/files/${fileId}/r2`, { body: { deleteLocal } })).file
+}
+
+/** Move or Copy several files. Returns { queued: [ids], skipped: [{ id, reason }] }. */
+export async function queueManyToR2(ids, deleteLocal) {
+  return api('/files/r2/bulk', { body: { ids, deleteLocal } })
+}
+
+/** Every file still on local disk. Returns { queued, skipped }. */
+export async function queueAllLocalToR2(deleteLocal) {
+  return api('/files/r2/all-local', { body: { deleteLocal } })
+}
+
+/** Deletes the local spare of a file verified on R2. Returns the updated file. */
+export async function deleteLocalCopy(fileId) {
+  return (await api(`/files/${fileId}/local`, { method: 'DELETE' })).file
+}
+
+/** { local: {count, bytes, failed}, uploading: {count, bytes}, r2: {count, bytes, with_local_copy}, r2_configured } */
+export async function getR2Summary() {
+  return api('/files/r2/summary')
+}

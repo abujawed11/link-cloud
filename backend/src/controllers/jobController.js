@@ -4,6 +4,7 @@ const downloadService = require('../services/downloadService');
 const storage = require('../services/storageService');
 const events = require('../services/jobEvents');
 const storyboardEvents = require('../services/storyboardEvents');
+const r2Events = require('../services/r2Events');
 const activeJobs = require('../services/activeJobs');
 const { addDownloadJob, getBullJob } = require('../queues/downloadQueue');
 const { assertUrlAllowed, httpError } = require('../services/ssrfGuard');
@@ -312,12 +313,19 @@ data: ${JSON.stringify(snap)}
 
 `);
       });
+  // R2 upload progress too: { file_id, status: 'uploading' | 'r2' | 'local', progress, error }.
+  const unsubscribeR2 = jobId
+    ? () => {}
+    : r2Events.subscribe(req.user.id, (snap) => {
+        res.write(`event: r2\ndata: ${JSON.stringify(snap)}\n\n`);
+      });
   const heartbeat = setInterval(() => res.write(': ping\n\n'), 25000);
 
   const close = () => {
     clearInterval(heartbeat);
     unsubscribe();
     unsubscribeStoryboards();
+    unsubscribeR2();
     res.end();
   };
   req.on('close', close);

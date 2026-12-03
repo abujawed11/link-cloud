@@ -4,6 +4,7 @@ const trash = require('../services/trashService');
 const { sendInline, sendAttachment } = require('../services/fileSend');
 const { guessMime } = require('../utils/mimeGuess');
 const state = require('./stateController');
+const r2Events = require('../services/r2Events');
 
 const httpError = (status, message) => Object.assign(new Error(message), { status });
 
@@ -28,7 +29,8 @@ const PUBLIC_COLUMNS =
   'storage_location, r2_error, r2_keep_local';
 
 function toPublic(f) {
-  const out = { ...f, mime_type: guessMime(f.mime_type, f.original_name) };
+  // r2_progress: live upload percentage for 'queued'/'uploading' files (see services/r2Events.js).
+  const out = r2Events.withLive({ ...f, mime_type: guessMime(f.mime_type, f.original_name) });
   if ('r2_keep_local' in out) out.r2_keep_local = !!out.r2_keep_local;
   return out;
 }
