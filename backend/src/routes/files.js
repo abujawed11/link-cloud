@@ -3,8 +3,9 @@ const c = require('../controllers/fileController');
 const share = require('../controllers/shareController');
 const state = require('../controllers/stateController');
 const storyboard = require('../controllers/storyboardController');
+const r2 = require('../controllers/r2Controller');
 const { requireAuth, requireAuthQueryOrCookie } = require('../middleware/auth');
-const { storyboardLimiter } = require('../middleware/rateLimit');
+const { storyboardLimiter, r2Limiter } = require('../middleware/rateLimit');
 
 router.get('/', requireAuth, c.list);
 
@@ -20,6 +21,13 @@ router.post('/storyboards/generate-missing', requireAuth, storyboardLimiter, sto
 router.post('/:id/storyboard', requireAuth, storyboardLimiter, storyboard.generate);
 router.get('/:id/storyboard', requireAuth, storyboard.manifest);
 router.get('/:id/storyboard/:sheet', requireAuth, storyboard.sheet);
+
+// Moving existing files to Cloudflare R2 by hand (see R2_PLAN.md). Fixed paths before /:id.
+router.get('/r2/summary', requireAuth, r2.summary);
+router.post('/r2/bulk', requireAuth, r2Limiter, r2.queueBulk);
+router.post('/r2/all-local', requireAuth, r2Limiter, r2.queueAllLocal);
+router.post('/:id/r2', requireAuth, r2Limiter, r2.queueOne);
+router.delete('/:id/local', requireAuth, r2Limiter, r2.deleteLocal);
 
 router.get('/:id/download', requireAuth, c.download);
 // Accepts ?token= as well as the cookie - see requireAuthQueryOrCookie's

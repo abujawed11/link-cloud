@@ -1,6 +1,6 @@
 # Cloudflare R2 Storage – Implementation Plan
 
-Status: **steps 1–4 of 8 built** (see section 15 for what is done, how it differs from the original plan, and what is still open). The server side of automatic R2 storage is complete: new files and their storyboards go to R2, are served from it, regenerate from it and are purged from it. Not yet tested against real MySQL, Redis or R2 (step 8). **Migration 007 is required** before running this code.
+Status: **steps 1–5 of 8 built** (see section 15 for what is done, how it differs from the original plan, and what is still open). The whole server side is complete: new files and their storyboards go to R2 automatically, existing files can be moved by hand (API and CLI), and everything is served from and purged from R2. Left: frontend (6), docs (7), real testing (8). Not yet tested against real MySQL, Redis or R2. **Migration 007 is required** before running this code.
 
 ## 1. Goal
 
@@ -198,7 +198,7 @@ The default is `--dry-run`, so running it by accident does nothing.
 2. ✅ Upload queue and worker; hook into the three insert points (videos and non-videos, see section 15).
 3. ✅ `fileSend` redirect and proxy modes; trash purge and restore.
 4. ✅ Storyboards: manifest in the DB, upload sheets, proxy sheets, regenerate from R2. (Starting the video's upload once the storyboard finishes was already built in step 2.)
-5. Manual migration: service, API routes, CLI with dry-run.
+5. ✅ Manual migration: service, API routes, CLI with dry-run.
 6. Frontend: badges, actions, summary panel, player reload on error.
 7. Docs: `.env.example`, `DEPLOY.md`, `DATABASE.md`.
 8. Testing (section 13).
@@ -320,18 +320,41 @@ Tested with **real FFmpeg** on a generated 20 s video, with a stubbed DB and in-
 
 The controller's R2 sheet path was only syntax-checked, not run.
 
+### Step 5: done
+| File (under `backend/`) | What was done |
+|---|---|
+| `src/services/r2Migration.js` | New. `queueFiles(ids, {keepLocal, userId})` sends files through the **normal upload queue and worker** (same verify-then-delete, retries, progress). Per file: `'local'` → queued, only if the local file really exists (otherwise `r2_error = 'Local file is missing'` and skipped); `'queued'`/`'uploading'` → only the Move/Copy choice is updated (the worker reads it again before deleting); trashed, already on R2, not found or someone else's → skipped with a reason. Returns `{queued, skipped: [{id, reason}]}`. Also `localFiles()`, `filesWithLocalCopy()`, `deleteLocalCopy(file)` (only for `'r2'` rows, and only after `HeadObject` size equals `size_bytes`; otherwise 409 and the local copy is kept), `summary(userId)`, `moveStoryboards()`. Loads the queue and storyboard modules on first use, so a dry run needs no Redis |
+| `src/controllers/r2Controller.js` | New. The five routes from section 8, logged-in user's own files only. `deleteLocal` must be a boolean; **if left out, it means Copy (keep local)**, the non-destructive choice. `POST /:id/r2` is also the **Retry** for a failed upload. Errors carry readable reasons (409 "Not queued: already on R2", 503 "Cloud storage (R2) is not set up on this server") |
+| `src/routes/files.js` | `GET /r2/summary`, `POST /r2/bulk`, `POST /r2/all-local`, `POST /:id/r2`, `DELETE /:id/local`, placed before the other `/:id` routes |
+| `src/middleware/rateLimit.js` | New `r2Limiter`: 120 requests per 10 minutes per user |
+| `src/controllers/fileController.js` | `PUBLIC_COLUMNS` now includes `storage_location`, `r2_error`, `r2_keep_local` (sent as a boolean). The Windows player ignores them |
+| `src/scripts/r2Migrate.js`, `package.json` | New `npm run r2:migrate`. Options from section 8, plus `--no-wait`. **Default is a dry run** (also when no action flag is given): lists files, sizes and missing local files. `--copy`/`--move` queue the files, then wait and print progress until each one is on R2 or failed (with the reason). Warns if nothing moves for 2 minutes and no upload is running ("Is the worker running?"). `--storyboards` moves local storyboards of files already on R2. `--delete-local-verified` deletes local spares, each after an R2 check. Bad options exit with the usage text |
+
+`summary` returns `{ local: {count, bytes, failed}, uploading: {count, bytes}, r2: {count, bytes, with_local_copy}, r2_configured }`. That is a little more than section 8 lists: `failed` drives the Retry hint, `with_local_copy` the "Delete local copies" hint, and `r2_configured` lets the web app hide the R2 actions when the server has no keys.
+
+Tested with stubs:
+- `queueFiles` with every case (local, missing on disk, trashed, on R2, uploading, another user's, nonexistent);
+- `deleteLocalCopy` verified, R2 size wrong (kept) and not on R2 (refused);
+- `summary` totals;
+- the CLI: argument errors; default dry run for all users and with `--user`; `--delete-local-verified --dry-run`. A dry run does not load the Redis queue.
+
+**Not run:** the HTTP routes themselves (only syntax-checked), and `--copy`/`--move` waiting, which needs a real worker.
+
 ### Changes from the plan
 1. **`'queued'` state added** to `storage_location`. Every new file is marked `'queued'` right away (when R2 is on), instead of the storyboard queuing the upload when it finishes. The video's upload job waits for the storyboard itself. Why: if Redis lost the job, the intent was gone. A manual "Generate now" also could not tell a new file from an existing one, so it could have moved an existing file automatically. Recovery now uses `'queued'`/`'uploading'` rows.
 2. **`r2_keep_local` column added.** "Copy to R2 (keep local)" is stored on the row instead of in job data (`{deleteLocal}`), so it survives a lost job. On an `'r2'` row it means a local spare exists. Step 5 uses it for **Delete local copy**.
 3. **Videos are hooked in step 2 too**, not only non-videos, since waiting on the storyboard is handled inside the job.
 4. **Storyboards follow the video.** Sheets go to R2 only when the video is on R2 or on its way, not whenever `R2_ENABLED` is on, so a purely local file keeps a local storyboard. The upload worker moves an existing local storyboard along with its video.
 5. **`index.json` is also uploaded** next to the sheets on R2 (not in the plan). It is not read by the server (the manifest comes from the DB), but makes a prefix self-describing.
+6. **Manual moves use the upload queue.** The CLI does not upload by itself; it queues and waits, so the worker process must be running. This keeps one code path for every upload.
+7. **`deleteLocal` defaults to Copy** when the client leaves it out.
 
 ### Open items for later steps
 - ~~Step 3, trash restore and purge~~: done.
 - **Optional, not built:** `routes/health.js` reporting R2 reachability and the number of files waiting to upload (section 6).
 - ~~Step 4, Generate now during an upload, and regenerating from R2~~: done (hard link, R2 download).
-- **Step 5:** the plan's `--storyboards` CLI flag now only matters for files that are on R2 with a storyboard still on local disk (made before step 4). `storyboardService.moveToR2()` does the work. Files moved later through the upload worker already take their storyboard along.
+- ~~Step 5~~: done. `--storyboards` covers files on R2 whose storyboard is still on local disk (made before step 4); files moved through the worker take theirs along.
+- **Step 6:** the API already returns `storage_location`, `r2_error` and `r2_keep_local` and has every route the UI needs. Still needed: live upload progress over SSE (`r2Events.js`, see below), badges, menus, bulk bar, summary panel, player reload on error.
 - **Step 6:** forward upload progress to SSE. The worker already reports `{file_id, user_id, status, progress, error}` through `job.updateProgress`, and `createQueueEvents()` exists; an `r2Events.js` like `storyboardEvents.js` is still needed.
 - **Before turning R2 on:** apply migration 007, and test steps 1–2 against real Redis, MySQL and an R2 bucket.
 

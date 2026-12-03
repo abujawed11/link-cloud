@@ -24,10 +24,13 @@ async function findOwned(id, userId, { trashed = false } = {}) {
 
 const PUBLIC_COLUMNS =
   'id, original_name, display_name, size_bytes, mime_type, source_url, created_at, ' +
-  'storyboard_status, storyboard_progress, storyboard_error';
+  'storyboard_status, storyboard_progress, storyboard_error, ' +
+  'storage_location, r2_error, r2_keep_local';
 
 function toPublic(f) {
-  return { ...f, mime_type: guessMime(f.mime_type, f.original_name) };
+  const out = { ...f, mime_type: guessMime(f.mime_type, f.original_name) };
+  if ('r2_keep_local' in out) out.r2_keep_local = !!out.r2_keep_local;
+  return out;
 }
 
 exports.findOwned = findOwned;

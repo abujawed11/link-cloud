@@ -38,6 +38,15 @@ const storyboardLimiter = rateLimit({
   message: message('Too many storyboard requests. Wait a few minutes.'),
 });
 
+// Move/Copy to R2 and "Delete local copy": each queues an upload or checks R2.
+const r2Limiter = rateLimit({
+  ...base,
+  windowMs: 10 * 60 * 1000,
+  limit: 120,
+  keyGenerator: (req) => (req.user ? `u${req.user.id}` : ipKeyGenerator(req.ip)),
+  message: message('Too many cloud storage requests. Wait a few minutes.'),
+});
+
 // Broad backstop for everything else. Upload pieces are exempt: a fast upload
 // sends many 8 MB pieces a minute, and each one is authenticated anyway.
 const UPLOAD_PIECE = /^\/api\/uploads\/[a-f0-9]{32}\/chunk(\?|$)/;
@@ -60,4 +69,4 @@ const shareLimiter = rateLimit({
   message: message('Too many invalid links. Try again later.'),
 });
 
-module.exports = { authLimiter, jobLimiter, apiLimiter, shareLimiter, storyboardLimiter };
+module.exports = { authLimiter, jobLimiter, apiLimiter, shareLimiter, storyboardLimiter, r2Limiter };
