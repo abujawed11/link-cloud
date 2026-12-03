@@ -144,7 +144,7 @@ async function listUnfinished(userId) {
 
 /** The last byte arrived: move the file into storage and record it like any other file. */
 async function finish(row) {
-  const storedName = storage.uniqueStoredName(row.original_name);
+  const storedName = await storage.uniqueStoredName(row.original_name);
   await fs.promises.rename(tempPath(row.upload_key), storage.filePath(storedName));
   let fileId;
   try {

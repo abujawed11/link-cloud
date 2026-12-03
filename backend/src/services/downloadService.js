@@ -210,12 +210,12 @@ async function openStream(job, controller) {
   const connections = env.download.connections;
 
   // A response that is the whole file from byte 0 (a 200, or a 206 for "bytes=0-").
-  const fromByteZero = (res, finalUrl, total) => ({
+  const fromByteZero = async (res, finalUrl, total) => ({
     res,
     finalUrl,
     fetchRange,
     mode: 'fresh',
-    storedName: storage.uniqueStoredName(nameFromResponse(res, finalUrl, job.url)),
+    storedName: await storage.uniqueStoredName(nameFromResponse(res, finalUrl, job.url)),
     startAt: 0,
     total,
   });
@@ -239,7 +239,7 @@ async function openStream(job, controller) {
           opened = null;
         } else {
           const total = Number(m[1]);
-          const result = fromByteZero(opened.res, opened.finalUrl, total);
+          const result = await fromByteZero(opened.res, opened.finalUrl, total);
           const state = pieces.plan(total, connections);
           if (!state) return result; // small file: one connection, this response
           return {

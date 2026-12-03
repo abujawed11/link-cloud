@@ -75,6 +75,7 @@ async function query(sql, p = []) {
     db.pieces = db.pieces.filter((x) => x.upload_id !== p[0]);
     return [{}];
   }
+  if (s.startsWith('SELECT 1 FROM files WHERE stored_name = ?')) return [db.files.filter((f) => f.stored_name === p[0])];
   if (s.startsWith('INSERT INTO files')) {
     db.files.push({ id: db.nextFile++, user_id: p[0], original_name: p[1], stored_name: p[2], size_bytes: Number(p[3]), mime_type: p[4], source_url: p[5], created_at: now() });
     return [{ insertId: db.nextFile - 1 }];

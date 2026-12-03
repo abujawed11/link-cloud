@@ -45,6 +45,7 @@ stub('src/config/db.js', {
       jobRows.set(p.at(-1), row);
       return [{}];
     }
+    if (s.startsWith('SELECT 1 FROM files WHERE stored_name = ?')) return [files.filter((f) => f.stored_name === p[0])];
     if (s.startsWith('INSERT INTO files')) {
       files.push({ id: files.length + 1, original_name: p[1], stored_name: p[2], size: p[3] });
       return [{ insertId: files.length }];
@@ -294,7 +295,7 @@ function pauseAfter(id, bytes) {
 
   await test('a single-connection partial whose size does not match is not appended to', async () => {
     resetSite();
-    const partial = storage.uniqueStoredName('old.mp4');
+    const partial = await storage.uniqueStoredName('old.mp4');
     fs.writeFileSync(storage.filePath(partial), site.body.subarray(0, MB));
     await downloadService.run({ id: 8, ...JOB, resumeFrom: 2 * MB, partialStoredName: partial, knownTotal: site.body.length });
     assert.ok(savedFile().equals(site.body));

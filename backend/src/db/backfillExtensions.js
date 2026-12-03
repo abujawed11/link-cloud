@@ -28,7 +28,7 @@ async function run() {
       continue;
     }
 
-    const newStoredName = storage.uniqueStoredName(row.original_name);
+    const newStoredName = await storage.uniqueStoredName(row.original_name);
     const newPath = storage.filePath(newStoredName);
 
     await fs.promises.rename(oldPath, newPath);

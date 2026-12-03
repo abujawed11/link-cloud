@@ -449,7 +449,7 @@ async function run(job, reporter = { progress() {} }) {
 
     const result = await assemble(joinedFiles, dir, job.id, signal);
     const originalName = filenameFor(job, result.ext);
-    const storedName = storage.uniqueStoredName(originalName);
+    const storedName = await storage.uniqueStoredName(originalName);
     await fs.promises.rename(result.file, storage.filePath(storedName));
     const { size } = await fs.promises.stat(storage.filePath(storedName));
 

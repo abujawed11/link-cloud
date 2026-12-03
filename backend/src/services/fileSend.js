@@ -174,12 +174,24 @@ async function sendInline(req, res, file, { notAfter } = {}) {
   }
   if (!range) {
     res.setHeader('Content-Length', size);
-    return handle.createReadStream().pipe(res);
+    return streamLocal(handle.createReadStream(), res, file);
   }
   res.status(206);
   res.setHeader('Content-Range', `bytes ${range.start}-${range.end}/${size}`);
   res.setHeader('Content-Length', range.end - range.start + 1);
-  handle.createReadStream({ start: range.start, end: range.end }).pipe(res);
+  streamLocal(handle.createReadStream({ start: range.start, end: range.end }), res, file);
+}
+
+// pipeline (not .pipe): when the client goes away mid-response - browsers and
+// the Windows player do this on every seek - the read stream is destroyed and
+// its file handle closed at once, instead of staying open until garbage
+// collection.
+function streamLocal(source, res, file) {
+  pipeline(source, res, (err) => {
+    if (err && err.code !== 'ERR_STREAM_PREMATURE_CLOSE') {
+      console.warn(`Streaming file ${file.id} stopped: ${err.message}`);
+    }
+  });
 }
 
 // Content-Disposition: attachment, under downloadName(). Range requests are

@@ -52,6 +52,7 @@ stub('src/config/db.js', {
       return [{}];
     }
     if (s.startsWith('UPDATE jobs SET')) return [{}];
+    if (s.startsWith('SELECT 1 FROM files WHERE stored_name = ?')) return [files.filter((f) => f.stored_name === p[0])];
     if (s.startsWith('INSERT INTO files')) {
       files.push({ id: files.length + 1, original_name: p[1], stored_name: p[2], size: p[3], source_url: p[5] });
       return [{ insertId: files.length }];
@@ -179,7 +180,7 @@ const SENT = {
 
   await test('resuming a paused download sends the headers again (with a Range)', async () => {
     seen.length = 0;
-    const partial = storage.uniqueStoredName('resume.mp4');
+    const partial = await storage.uniqueStoredName('resume.mp4');
     fs.writeFileSync(storage.filePath(partial), VIDEO.subarray(0, 1024 * 1024));
     const secrets = await jobSecrets.get(1);
     const result = await downloadService.run({ id: 9, user_id: 1, url: SENT.url, resumeFrom: 1024 * 1024, partialStoredName: partial, knownTotal: VIDEO.length, ...secrets });

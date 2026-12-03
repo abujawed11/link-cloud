@@ -68,21 +68,36 @@ function sanitizeFilename(name) {
   return clean;
 }
 
-// Picks an on-disk name close to `preferredName` that nothing is using yet,
-// so most downloads land under their real name; " (1)", " (2)", ... are
-// appended only on an actual collision, the same convention Explorer uses.
+// Is `name` already some file row's stored_name? A file moved to R2 has no
+// local copy any more, but its row keeps the name (files.stored_name is
+// UNIQUE), so the disk alone can't tell whether a name is free. The query
+// uses the column's collation, so it also catches names MySQL treats as equal
+// (e.g. "Movie.mp4" vs "movie.mp4").
+async function nameInDatabase(name) {
+  // Loaded here, not at the top: keeps this module free of a load-time DB dependency.
+  const pool = require('../config/db');
+  const [rows] = await pool.query('SELECT 1 FROM files WHERE stored_name = ? LIMIT 1', [name]);
+  return rows.length > 0;
+}
+
+// Picks a name close to `preferredName` that nothing is using yet - neither a
+// file on disk nor a files row (see nameInDatabase) - so most downloads land
+// under their real name; " (1)", " (2)", ... are appended only on an actual
+// collision, the same convention Explorer uses.
 // Not perfectly race-proof (a second download finishing the exact same
 // millisecond could in principle pick the same candidate) - acceptable here
 // since this app is not meant to serve heavy concurrent traffic; the write
 // stream is still opened safely regardless of which name wins.
-function uniqueStoredName(preferredName) {
+async function uniqueStoredName(preferredName) {
   const clean = sanitizeFilename(preferredName);
   const ext = path.extname(clean);
   const stem = clean.slice(0, clean.length - ext.length) || 'download';
 
   for (let n = 0; n <= 9999; n++) {
     const candidate = n === 0 ? clean : `${stem} (${n})${ext}`;
-    if (!fs.existsSync(filePath(candidate))) return candidate;
+    if (fs.existsSync(filePath(candidate))) continue;
+    if (await nameInDatabase(candidate)) continue;
+    return candidate;
   }
   // Astronomically unlikely, but never loop forever or silently overwrite.
   return `${stem}-${crypto.randomUUID()}${ext}`;
