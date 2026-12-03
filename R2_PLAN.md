@@ -1,6 +1,6 @@
 # Cloudflare R2 Storage – Implementation Plan
 
-Status: **steps 1–6 of 8 built** (see section 15 for what is done, how it differs from the original plan, and what is still open). Server and web app are complete: new files and their storyboards go to R2 automatically, existing files can be moved from the web app or the CLI, and the web app shows where each file lives with live upload progress. Left: docs (7) and real testing (8). Not yet tested against real MySQL, Redis or R2. **Migration 007 is required** before running this code.
+Status: **steps 1–7 of 8 built** (see section 15 for what is done, how it differs from the original plan, and what is still open). Server and web app are complete: new files and their storyboards go to R2 automatically, existing files can be moved from the web app or the CLI, and the web app shows where each file lives with live upload progress. Docs are written. Left: real testing (8). Not yet tested against real MySQL, Redis or R2. **Migration 007 is required** before running this code.
 
 ## 1. Goal
 
@@ -200,7 +200,7 @@ The default is `--dry-run`, so running it by accident does nothing.
 4. ✅ Storyboards: manifest in the DB, upload sheets, proxy sheets, regenerate from R2. (Starting the video's upload once the storyboard finishes was already built in step 2.)
 5. ✅ Manual migration: service, API routes, CLI with dry-run.
 6. ✅ Frontend: badges, actions, summary panel, player reload on error.
-7. Docs: `.env.example`, `DEPLOY.md`, `DATABASE.md`.
+7. ✅ Docs: `.env.example`, `DEPLOY.md`, `DATABASE.md` (and `RUNNING_LOCALLY.md`).
 8. Testing (section 13).
 
 Size: about 600–800 lines including frontend and CLI.
@@ -364,6 +364,16 @@ Tested with stubs:
 Checked: `oxlint` (no new warnings; 3 earlier ones remain) and `vite build` pass; backend files pass `node --check`. **Not yet viewed in a browser** or run against a real server.
 
 The web app had no multi-select before (the plan assumed one); the checkboxes and bulk bar are new.
+
+### Step 7: done
+| File | What was added |
+|---|---|
+| `backend/.env.example` | R2 section (written in step 1) |
+| `DEPLOY.md` | New **§8 Cloudflare R2 storage**: bucket setup (private bucket, bucket-scoped Object Read & Write token, lifecycle rule for incomplete multipart uploads, CORS not needed); `.env` settings with a table; the first deploy with R2 (build → migrate → `.env` → recreate, with the tip to deploy with keys but `R2_ENABLED=false` first); healthy log lines and a SQL check; moving existing files from the web app and with `r2:migrate` inside the container; a failure/recovery table; turning it off. Also updated: the overview, §3 bad-signs table, §5 (previews on R2, regenerate from R2), §6 (uploads retried after a restart). Notes that a future CSP must allow `https://*.r2.cloudflarestorage.com` in `media-src` |
+| `backend/DATABASE.md` | New **§3a Migrations** (`db:migrate`, `schema_migrations`, order relative to new code) and **Storage columns (Cloudflare R2)**: every new column explained, useful SQL checks, a warning not to edit `storage_location`/`r2_key` by hand, and a backup note (the DB is the only map from files to R2 objects) |
+| `backend/RUNNING_LOCALLY.md` | New **Cloudflare R2 (optional)**: off by default; use a separate test bucket; short TTL for testing the player's recovery |
+
+Checked while writing: both compose files load `.env` through `env_file`, so the R2 settings reach the containers without changes; the Docker image's `npm ci --omit=dev` installs the AWS SDK (regular dependencies); neither nginx nor the API sets a CSP that would block the redirect to R2.
 
 ### Changes from the plan
 1. **`'queued'` state added** to `storage_location`. Every new file is marked `'queued'` right away (when R2 is on), instead of the storyboard queuing the upload when it finishes. The video's upload job waits for the storyboard itself. Why: if Redis lost the job, the intent was gone. A manual "Generate now" also could not tell a new file from an existing one, so it could have moved an existing file automatically. Recovery now uses `'queued'`/`'uploading'` rows.
