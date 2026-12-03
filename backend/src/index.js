@@ -6,6 +6,7 @@ const queueBridge = require('./services/queueBridge');
 const storyboardEvents = require('./services/storyboardEvents');
 const uploads = require('./services/uploadService');
 const trash = require('./services/trashService');
+const r2 = require('./services/r2Service');
 
 if (!env.jwtSecret || env.jwtSecret === 'change-me') {
   console.error('Set a strong JWT_SECRET in .env');
@@ -16,6 +17,8 @@ if (env.allowPrivateTargets && env.nodeEnv === 'production') {
   process.exit(1);
 }
 ensureStorage();
+// Exits if R2_ENABLED=true without keys; otherwise logs whether the bucket is reachable.
+r2.startupCheck('api');
 
 // Forward the worker's progress pushes (via BullMQ) into this process's SSE bus.
 queueBridge.start();

@@ -16,6 +16,12 @@ CREATE TABLE IF NOT EXISTS files (
   -- Name shown in the apps and used for downloads; NULL = original_name (see migrations/004).
   display_name VARCHAR(512) NULL,
   stored_name VARCHAR(255) NOT NULL UNIQUE,
+  -- Where the bytes live (see migrations/007): 'local' = STORAGE_DIR/<stored_name>,
+  -- 'uploading' = still served locally while the R2 upload runs, 'r2' = at r2_key.
+  storage_location ENUM('local','uploading','r2') NOT NULL DEFAULT 'local',
+  r2_key VARCHAR(255) NULL,
+  r2_uploaded_at TIMESTAMP NULL,
+  r2_error VARCHAR(255) NULL,
   size_bytes BIGINT UNSIGNED NOT NULL DEFAULT 0,
   mime_type VARCHAR(255) NULL,
   source_url TEXT NOT NULL,
@@ -27,8 +33,14 @@ CREATE TABLE IF NOT EXISTS files (
   storyboard_status ENUM('none','queued','processing','ready','failed') NOT NULL DEFAULT 'none',
   storyboard_progress TINYINT UNSIGNED NOT NULL DEFAULT 0,
   storyboard_error VARCHAR(255) NULL,
+  -- Where the sheets live ('local' or 'r2'), their R2 key prefix, and the
+  -- manifest (replaces reading index.json from disk).
+  storyboard_location ENUM('local','r2') NULL,
+  storyboard_prefix VARCHAR(255) NULL,
+  storyboard_manifest JSON NULL,
   FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE,
-  INDEX idx_files_user_deleted (user_id, deleted_at)
+  INDEX idx_files_user_deleted (user_id, deleted_at),
+  INDEX idx_files_storage (storage_location)
 );
 
 CREATE TABLE IF NOT EXISTS jobs (

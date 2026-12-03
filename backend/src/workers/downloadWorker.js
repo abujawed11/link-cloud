@@ -13,12 +13,14 @@ const hlsDownloadService = require('../services/hls/hlsDownloadService');
 const jobSecrets = require('../services/jobSecrets');
 const activeJobs = require('../services/activeJobs');
 const storyboardWorker = require('./storyboardWorker');
+const r2 = require('../services/r2Service');
 
 if (env.allowPrivateTargets && env.nodeEnv === 'production') {
   console.error('ALLOW_PRIVATE_TARGETS must not be enabled in production (SSRF risk)');
   process.exit(1);
 }
 ensureStorage();
+r2.startupCheck('worker');
 
 // So a cancel/pause request from the API process (same box or not) reaches
 // whichever attempt of whichever job is actually running here.

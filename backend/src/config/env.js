@@ -113,6 +113,24 @@ module.exports = {
     ffprobePath: process.env.FFPROBE_PATH || 'ffprobe',
   },
 
+  // Cloudflare R2 (see R2_PLAN.md and services/r2Service.js). `enabled` only
+  // controls whether NEW files are uploaded; a row already at
+  // storage_location='r2' is always served from R2, so the keys stay needed.
+  r2: {
+    enabled: process.env.R2_ENABLED === 'true',
+    accountId: process.env.R2_ACCOUNT_ID || '',
+    accessKeyId: process.env.R2_ACCESS_KEY_ID || '',
+    secretAccessKey: process.env.R2_SECRET_ACCESS_KEY || '',
+    bucket: process.env.R2_BUCKET || 'link-cloud',
+    // 'redirect': 302 to a signed R2 URL. 'proxy': the API streams from R2.
+    serveMode: process.env.R2_SERVE_MODE === 'proxy' ? 'proxy' : 'redirect',
+    // SigV4 allows at most 7 days.
+    signedUrlTtlSec: Math.min(num(process.env.R2_SIGNED_URL_TTL_SEC, 21600) || 21600, 7 * 24 * 3600),
+    uploadConcurrency: Math.max(1, Math.min(num(process.env.R2_UPLOAD_CONCURRENCY, 2) || 2, 8)),
+    // S3 multipart parts must be at least 5 MB.
+    partSizeBytes: Math.max(5, Math.min(num(process.env.R2_PART_SIZE_MB, 16) || 16, 512)) * MB,
+  },
+
   // Allow downloads from private/loopback addresses (development only).
   allowPrivateTargets: process.env.ALLOW_PRIVATE_TARGETS === 'true',
 };
