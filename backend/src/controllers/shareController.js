@@ -105,7 +105,7 @@ exports.revoke = async (req, res) => {
 async function findByToken(token) {
   if (typeof token !== 'string' || !/^[A-Za-z0-9_-]{20,100}$/.test(token)) return null;
   const [rows] = await pool.query(
-    `SELECT s.id AS share_id, s.allow_download, f.*
+    `SELECT s.id AS share_id, s.allow_download, s.expires_at AS share_expires_at, f.*
      FROM share_links s JOIN files f ON f.id = s.file_id
      WHERE s.token_hash = ? AND s.revoked_at IS NULL
        AND (s.expires_at IS NULL OR s.expires_at > NOW())
@@ -130,7 +130,8 @@ exports.publicStream = async (req, res) => {
   if (!file) throw httpError(404, NOT_FOUND);
   countHit(req, file.share_id);
   res.setHeader('X-Robots-Tag', 'noindex');
-  await sendInline(req, res, file);
+  // A signed R2 URL must not outlive the share link itself.
+  await sendInline(req, res, file, { notAfter: file.share_expires_at });
 };
 
 // GET /api/s/:token/download
@@ -140,5 +141,5 @@ exports.publicDownload = async (req, res) => {
   if (!file.allow_download) throw httpError(403, 'Downloading is turned off for this link.');
   countHit(req, file.share_id);
   res.setHeader('X-Robots-Tag', 'noindex');
-  sendAttachment(res, file);
+  await sendAttachment(req, res, file, { notAfter: file.share_expires_at });
 };

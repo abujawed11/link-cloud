@@ -1,6 +1,6 @@
 # Cloudflare R2 Storage – Implementation Plan
 
-Status: **steps 1–2 of 8 built** (see section 15 for what is done, how it differs from the original plan, and what is still open). Keep `R2_ENABLED=false` until step 3 is built: files can be uploaded and their local copy deleted, but nothing serves them from R2 yet.
+Status: **steps 1–3 of 8 built** (see section 15 for what is done, how it differs from the original plan, and what is still open). Files can now be uploaded, served from R2 and purged. Keep `R2_ENABLED=false` in production until step 4 is built: storyboards for files already on R2 can't be regenerated yet. **Migration 007 is now required:** trash purge reads the new columns.
 
 ## 1. Goal
 
@@ -196,7 +196,7 @@ The default is `--dry-run`, so running it by accident does nothing.
 
 1. ✅ Migration, env config, `r2Service`, plus a small connection check at startup.
 2. ✅ Upload queue and worker; hook into the three insert points (videos and non-videos, see section 15).
-3. `fileSend` redirect and proxy modes; trash purge.
+3. ✅ `fileSend` redirect and proxy modes; trash purge and restore.
 4. Storyboards: manifest in the DB, upload sheets, proxy sheets, regenerate from R2. (Starting the video's upload once the storyboard finishes was already built in step 2.)
 5. Manual migration: service, API routes, CLI with dry-run.
 6. Frontend: badges, actions, summary panel, player reload on error.
@@ -283,14 +283,32 @@ Tested offline with dummy keys: signed URL host, expiry and file name; prefix gu
 
 Tested with stubbed DB, BullMQ and R2: move; copy (keep local); waiting for the storyboard; local file missing; retryable error and then the final attempt; trashed; existing (`'local'`) file skipped; purged during the upload. **Not yet run against real Redis, MySQL or R2** (Redis was not running locally).
 
+### Step 3: done
+| File (under `backend/`) | What was done |
+|---|---|
+| `src/services/fileSend.js` | Rewritten. Local files: opened **before** responding (`fs.promises.open`), so the worker deleting the local copy mid-response can't break it. If opening fails, `movedToR2()` re-reads the row and serves from R2 when it is `'r2'` now, otherwise 404. `sendAttachment` does the same on `res.download`'s ENOENT. R2 `redirect`: 302 to a signed URL with `Cache-Control: no-store`; a download gets `response-content-disposition` under `downloadName()`. R2 `proxy`: `GetObject` with the validated Range, then 206/`Content-Range`/`Content-Length` and 416 handling; **no ETag/Last-Modified** (section 14.1); 502 with a readable message if R2 can't be reached; HEAD sends headers without reading the body. New option `{ notAfter }` caps the signed URL's lifetime (share expiry); an already-expired share returns 404. **Signature change:** `sendAttachment(req, res, file, opts)` (was `(res, file)`) |
+| `src/controllers/fileController.js` | `download` uses the new signature. `restore` and bulk `restore` call `trash.afterRestore(ids)` |
+| `src/controllers/shareController.js` | `findByToken` also selects `s.expires_at AS share_expires_at`; stream and download pass it as `notAfter` |
+| `src/services/trashService.js` | `purge(file)` re-reads the row (callers may pass only `{id}`), cancels the R2 upload and storyboard jobs, deletes `r2_key` (whenever it is set, even on a non-`'r2'` row) and the `storyboards/<id>/` prefix, then the local file, local storyboard and row. **If R2 fails, it throws 502 before anything is deleted**, so nothing is orphaned and the sweep retries later. New `afterRestore(ids)` re-queues restored rows at `'queued'`/`'uploading'`. The sweep counts only successful purges |
+| `src/middleware/errorHandler.js` | `err.expose` shows a 5xx's message instead of "Internal server error" (used by the purge 502) |
+
+Tested against a real Express server with a stubbed DB and dummy R2 keys (signing works offline):
+- local full, range, suffix range, 416, HEAD, download (with range);
+- R2 redirect stream and download (signed URL, content type, disposition); TTL capped by a share expiring in 90 s, already-expired share → 404;
+- R2 proxy full, range (passed to R2 as `bytes=3-6`), 416, download with range, no ETag;
+- timing gap for stream and download (row now `'r2'` → 302); missing and not on R2 → 404;
+- purge of an R2 file with an R2 storyboard; purge with R2 unreachable (throws, local copy and row kept); restore re-queues.
+
+**Small behaviour change for local files:** a range whose end is past the file (e.g. `bytes=5-999` on a 10-byte file) is now clipped to the file's end (206) instead of 416, as RFC 7233 and R2 do. A start past the end is still 416.
+
 ### Changes from the plan
 1. **`'queued'` state added** to `storage_location`. Every new file is marked `'queued'` right away (when R2 is on), instead of the storyboard queuing the upload when it finishes. The video's upload job waits for the storyboard itself. Why: if Redis lost the job, the intent was gone. A manual "Generate now" also could not tell a new file from an existing one, so it could have moved an existing file automatically. Recovery now uses `'queued'`/`'uploading'` rows.
 2. **`r2_keep_local` column added.** "Copy to R2 (keep local)" is stored on the row instead of in job data (`{deleteLocal}`), so it survives a lost job. On an `'r2'` row it means a local spare exists. Step 5 uses it for **Delete local copy**.
 3. **Videos are hooked in step 2 too**, not only non-videos, since waiting on the storyboard is handled inside the job.
 
 ### Open items for later steps
-- **Step 3, trash restore:** restoring a file that was trashed while `'queued'` must call `r2UploadQueue.addJob(id)`. The job skips trashed files and leaves them `'queued'`, and recovery ignores trashed rows.
-- **Step 3, trash purge:** call `r2UploadQueue.cancelUpload(id)`, and delete `r2_key` and the storyboard prefix. (A purge *during* an upload is already handled by the worker.)
+- ~~Step 3, trash restore and purge~~: done.
+- **Optional, not built:** `routes/health.js` reporting R2 reachability and the number of files waiting to upload (section 6).
 - **Step 4:** "Generate now" while an upload is running can fail, because the local copy is deleted under FFmpeg. Also, `generate` for a file already on R2 needs the temporary download to `.tmp/sb-<id>`.
 - **Step 6:** forward upload progress to SSE. The worker already reports `{file_id, user_id, status, progress, error}` through `job.updateProgress`, and `createQueueEvents()` exists; an `r2Events.js` like `storyboardEvents.js` is still needed.
 - **Before turning R2 on:** apply migration 007, and test steps 1–2 against real Redis, MySQL and an R2 bucket.

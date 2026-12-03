@@ -71,7 +71,7 @@ exports.list = async (req, res) => {
 
 exports.download = async (req, res) => {
   const file = await findOwned(req.params.id, req.user.id);
-  sendAttachment(res, file);
+  await sendAttachment(req, res, file);
 };
 
 exports.stream = async (req, res) => {
@@ -126,6 +126,7 @@ exports.listTrash = async (req, res) => {
 exports.restore = async (req, res) => {
   const file = await findOwned(req.params.id, req.user.id, { trashed: true });
   await pool.query('UPDATE files SET deleted_at = NULL WHERE id = ?', [file.id]);
+  await trash.afterRestore([file.id]);
   const [rows] = await pool.query(`SELECT ${PUBLIC_COLUMNS} FROM files WHERE id = ?`, [file.id]);
   res.json({ file: { ...toPublic(rows[0]), state: await state.loadState(file.id) } });
 };
@@ -164,6 +165,7 @@ exports.bulk = async (req, res) => {
       await pool.query('UPDATE files SET deleted_at = NOW() WHERE id IN (?)', [affected]);
     } else if (action === 'restore') {
       await pool.query('UPDATE files SET deleted_at = NULL WHERE id IN (?)', [affected]);
+      await trash.afterRestore(affected);
     } else {
       for (const file of rows) await trash.purge(file);
     }
