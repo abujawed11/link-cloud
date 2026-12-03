@@ -3,6 +3,7 @@
 // or through the API (getObjectStream). Keys never contain user file names
 // (files/<id>/<uuid><ext>, storyboards/<id>/<generatedAt>/...).
 const fs = require('fs');
+const { pipeline } = require('stream/promises');
 const {
   S3Client,
   HeadBucketCommand,
@@ -165,6 +166,27 @@ async function getObjectStream(key, range) {
   }
 }
 
+/**
+ * Downloads `key` to the local path `dest` (used to build a storyboard for a
+ * video that is only on R2: FFmpeg reads local files only). If `expectedSize`
+ * is given and the result differs, the partial file is deleted and it throws.
+ * `abortSignal` cancels it.
+ */
+async function downloadToFile(key, dest, { expectedSize, abortSignal } = {}) {
+  const out = await getClient().send(new GetObjectCommand({ Bucket: cfg.bucket, Key: key }), { abortSignal });
+  try {
+    await pipeline(out.Body, fs.createWriteStream(dest), { signal: abortSignal });
+    const { size } = await fs.promises.stat(dest);
+    if (expectedSize != null && size !== Number(expectedSize)) {
+      throw new Error(`Downloaded ${size} bytes from R2, expected ${expectedSize}`);
+    }
+    return { size };
+  } catch (err) {
+    await fs.promises.rm(dest, { force: true }).catch(() => {});
+    throw err;
+  }
+}
+
 // RFC 6266 / 5987: a plain ASCII fallback plus the exact UTF-8 name.
 function contentDisposition(type, fileName) {
   if (!fileName) return type;
@@ -228,6 +250,7 @@ module.exports = {
   deleteObject,
   deletePrefix,
   getObjectStream,
+  downloadToFile,
   signedGetUrl,
   contentDisposition,
   checkConnection,

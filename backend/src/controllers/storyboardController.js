@@ -2,12 +2,14 @@
 // "Generate all missing", and serving the images. Generation itself runs in
 // the worker (services/storyboardService.js).
 // Design: link-cloud-windows/docs/seek-preview-thumbnails.md.
+const { pipeline } = require('stream');
 const pool = require('../config/db');
 const { findOwned, PUBLIC_COLUMNS, toPublic } = require('./fileController');
 const { isVideoFile } = require('../utils/mimeGuess');
 const storyboards = require('../queues/storyboardQueue');
 const storyboardEvents = require('../services/storyboardEvents');
 const storyboardService = require('../services/storyboardService');
+const r2 = require('../services/r2Service');
 
 const httpError = (status, message) => Object.assign(new Error(message), { status });
 
@@ -84,7 +86,7 @@ exports.generate = async (req, res) => {
 async function readyManifest(req) {
   const file = await findOwned(req.params.id, req.user.id);
   if (file.storyboard_status !== 'ready') throw httpError(404, 'No storyboard for this video yet');
-  const manifest = await storyboardService.readManifest(file.id);
+  const manifest = await storyboardService.readManifest(file);
   if (!manifest) throw httpError(404, 'No storyboard for this video yet');
   return { file, manifest };
 }
@@ -104,6 +106,28 @@ exports.sheet = async (req, res) => {
   const { file, manifest } = await readyManifest(req);
   const sheet = Number(match[1]);
   if (sheet >= manifest.sheets) throw httpError(404, 'Not found');
+
+  // On R2: passed through this API (small images), so URLs, login checks and
+  // cache headers are exactly the same as for a local storyboard.
+  const key = storyboardService.sheetKey(file, sheet);
+  if (key) {
+    let obj;
+    try {
+      obj = await r2.getObjectStream(key);
+    } catch (err) {
+      console.error(`Storyboard sheet ${key}: R2 read failed:`, err.message);
+      throw Object.assign(httpError(502, 'Storage is not reachable right now'), { expose: true });
+    }
+    if (!obj) throw httpError(404, 'Not found');
+    res.set('Cache-Control', CACHE);
+    res.set('Content-Type', 'image/jpeg');
+    if (obj.contentLength != null) res.set('Content-Length', String(obj.contentLength));
+    if (req.method === 'HEAD') {
+      obj.body.destroy?.();
+      return res.end();
+    }
+    return pipeline(obj.body, res, () => {});
+  }
 
   res.set('Cache-Control', CACHE);
   // dotfiles: storyboards live under storage/.storyboards/, which send()

@@ -10,6 +10,7 @@ const { spawn } = require('child_process');
 const pool = require('../config/db');
 const env = require('../config/env');
 const storage = require('./storageService');
+const r2 = require('./r2Service');
 const r2Uploads = require('../queues/r2UploadQueue');
 const { isVideoFile } = require('../utils/mimeGuess');
 
@@ -92,6 +93,7 @@ function run(cmd, args, { onStdoutLine, lowPriority = false } = {}) {
 function stopAll() {
   shuttingDown = true;
   for (const child of running) child.kill('SIGKILL');
+  sourceDownload?.abort();
 }
 
 // ------------------------------------------------------------------ probing
@@ -230,6 +232,96 @@ async function generateSheets(file, dir, { mode, interval, duration, onPercent }
   return frames;
 }
 
+// ------------------------------------------------------------------ source
+
+// Cancels an R2 download in progress (worker shutdown).
+let sourceDownload = null;
+
+/**
+ * The local file FFmpeg should read, and how to tidy up afterwards.
+ * - 'local' row: the stored file itself, as before.
+ * - any other state: a hard link to the local file in .tmp/sb-<id>/, so the R2
+ *   upload worker (or "Delete local copy") deleting the original mid-run can't
+ *   pull it out from under FFmpeg.
+ * - no local file, but on R2: downloaded from R2 into .tmp/sb-<id>/ first.
+ */
+async function prepareSource(file) {
+  const local = storage.filePath(file.stored_name);
+  const noop = async () => {};
+  if (!file.storage_location || file.storage_location === 'local') return { source: local, cleanup: noop };
+
+  const dir = storage.storyboardSourceDir(file.id);
+  const cleanup = () => fs.promises.rm(dir, { recursive: true, force: true }).catch(() => {});
+  await cleanup();
+  await fs.promises.mkdir(dir, { recursive: true });
+  const dest = path.join(dir, `source${storage.safeExtension(path.extname(file.stored_name))}`);
+
+  try {
+    await fs.promises.link(local, dest);
+    return { source: dest, cleanup };
+  } catch (err) {
+    if (err.code !== 'ENOENT') {
+      // Hard links not possible here: read the original, as before.
+      await cleanup();
+      return { source: local, cleanup: noop };
+    }
+  }
+
+  if (!storage.isOnR2(file)) {
+    await cleanup();
+    throw new StoryboardError('The video file is missing');
+  }
+  const room = await storage.hasRoomFor(file.size_bytes);
+  if (!room.ok) {
+    await cleanup();
+    throw new StoryboardError('Not enough free disk space to make previews for this video');
+  }
+  sourceDownload = new AbortController();
+  try {
+    await r2.downloadToFile(file.r2_key, dest, { expectedSize: file.size_bytes, abortSignal: sourceDownload.signal });
+  } catch (err) {
+    await cleanup();
+    if (shuttingDown) throw err;
+    throw new StoryboardError(`Could not fetch the video from cloud storage: ${err.message}`);
+  } finally {
+    sourceDownload = null;
+  }
+  return { source: dest, cleanup };
+}
+
+// ------------------------------------------------------------------ R2 storage
+
+// Should this video's storyboard live on R2? Yes when the video itself is on
+// R2 or on its way there, and R2 is configured.
+const storyboardGoesToR2 = (file) =>
+  r2.isConfigured() && !!file.storage_location && file.storage_location !== 'local';
+
+const sheetName = (sheet) => `sb_${String(sheet).padStart(3, '0')}.jpg`;
+
+// storyboards/<id>/<generatedAt>/ - a new prefix per generation, so a client
+// still fetching the old sheets never gets a mix of two versions.
+function r2Prefix(fileId, generatedAt) {
+  const stamp = String(generatedAt).replace(/[^0-9TZ]/g, '');
+  return `storyboards/${Number(fileId)}/${stamp}/`;
+}
+
+/** Uploads a built storyboard folder (sheets + index.json) to `prefix`. */
+async function uploadFolder(dir, prefix, manifest) {
+  for (let i = 0; i < manifest.sheets; i += 1) {
+    const body = await fs.promises.readFile(path.join(dir, sheetName(i)));
+    await r2.putBuffer(prefix + sheetName(i), body, 'image/jpeg');
+  }
+  await r2.putBuffer(prefix + 'index.json', Buffer.from(JSON.stringify(manifest, null, 2)), 'application/json');
+}
+
+/** Deletes an older storyboard version on R2, unless it is `keep`. Never throws. */
+async function dropOldPrefix(oldPrefix, keep) {
+  if (!oldPrefix || oldPrefix === keep) return;
+  await r2.deletePrefix(oldPrefix).catch((err) =>
+    console.warn(`Storyboards: could not delete old R2 images ${oldPrefix}: ${err.message}`)
+  );
+}
+
 // ------------------------------------------------------------------ status
 
 async function setStatus(fileId, status, progress, error = null) {
@@ -247,7 +339,9 @@ async function setStatus(fileId, status, progress, error = null) {
  */
 async function generate(fileId, report) {
   const [rows] = await pool.query(
-    'SELECT id, user_id, stored_name, original_name, mime_type, deleted_at FROM files WHERE id = ?',
+    `SELECT id, user_id, stored_name, original_name, mime_type, size_bytes, deleted_at,
+            storage_location, r2_key
+     FROM files WHERE id = ?`,
     [fileId]
   );
   const file = rows[0];
@@ -265,12 +359,16 @@ async function generate(fileId, report) {
   await setStatus(file.id, 'processing', 0);
   await push('processing', 0);
 
-  const source = storage.filePath(file.stored_name);
   const tmp = storage.storyboardTempDir(file.id);
   const finalDir = storage.storyboardDir(file.id);
   const started = Date.now();
+  let cleanupSource = async () => {};
 
   try {
+    const prepared = await prepareSource(file);
+    cleanupSource = prepared.cleanup;
+    const source = prepared.source;
+
     await fs.promises.rm(tmp, { recursive: true, force: true });
     await fs.promises.mkdir(tmp, { recursive: true });
 
@@ -293,6 +391,7 @@ async function generate(fileId, report) {
     };
 
     const count = await generateSheets(source, tmp, { mode, interval, duration, onPercent });
+    await cleanupSource(); // FFmpeg is done with it: free the space before uploading
 
     const sheets = (await fs.promises.readdir(tmp)).filter((n) => /^sb_\d{3}\.jpg$/.test(n)).length;
     const expected = Math.ceil(count / (COLUMNS * ROWS));
@@ -313,24 +412,55 @@ async function generate(fileId, report) {
     };
     await fs.promises.writeFile(path.join(tmp, 'index.json'), JSON.stringify(manifest, null, 2));
 
-    // Swap into place: a player never sees a half-written storyboard.
-    await fs.promises.rm(finalDir, { recursive: true, force: true });
-    await fs.promises.rename(tmp, finalDir);
+    // Where it was before (read now, not at the start: the R2 upload worker
+    // may have moved the old one meanwhile).
+    const [before] = await pool.query('SELECT storyboard_location, storyboard_prefix FROM files WHERE id = ?', [file.id]);
+    const oldPrefix = before[0]?.storyboard_location === 'r2' ? before[0].storyboard_prefix : null;
 
-    // Deleted for good while we worked? Don't leave the images behind.
-    const [still] = await pool.query('SELECT id FROM files WHERE id = ?', [file.id]);
-    if (!still[0]) {
-      await storage.removeStoryboard(file.id).catch(() => {});
-      return { skipped: 'file was deleted while generating' };
+    // On R2 when the video is; if that upload fails, keep it on local disk -
+    // a working preview matters more than where it lives.
+    let location = 'local';
+    let prefix = null;
+    if (storyboardGoesToR2(file)) {
+      const candidate = r2Prefix(file.id, manifest.generatedAt);
+      try {
+        await uploadFolder(tmp, candidate, manifest);
+        location = 'r2';
+        prefix = candidate;
+      } catch (err) {
+        console.warn(`Storyboard for file ${file.id}: R2 upload failed, keeping it on local disk: ${err.message}`);
+        await r2.deletePrefix(candidate).catch(() => {});
+      }
     }
 
-    await setStatus(file.id, 'ready', 100);
+    await fs.promises.rm(finalDir, { recursive: true, force: true });
+    if (location === 'local') {
+      // Swap into place: a player never sees a half-written storyboard.
+      await fs.promises.rename(tmp, finalDir);
+    } else {
+      await fs.promises.rm(tmp, { recursive: true, force: true });
+    }
+
+    // Deleted for good while we worked? Don't leave the images behind.
+    const [result] = await pool.query(
+      `UPDATE files SET storyboard_status = 'ready', storyboard_progress = 100, storyboard_error = NULL,
+              storyboard_location = ?, storyboard_prefix = ?, storyboard_manifest = ?
+       WHERE id = ?`,
+      [location, prefix, JSON.stringify(manifest), file.id]
+    );
+    if (result.affectedRows === 0) {
+      await storage.removeStoryboard(file.id).catch(() => {});
+      if (prefix) await r2.deletePrefix(prefix).catch(() => {});
+      return { skipped: 'file was deleted while generating' };
+    }
+    await dropOldPrefix(oldPrefix, prefix);
+
     await push('ready', 100);
     await r2Uploads.promote(file.id); // an R2 upload waiting on this storyboard can go now
     const secs = Math.round((Date.now() - started) / 1000);
     console.log(
       `Storyboard for file ${file.id}: ${count} frames, ${sheets} sheet(s), ${mode} mode ` +
-        `(keyframe gap ${Number.isFinite(gap) ? gap.toFixed(2) : 'n/a'}s), ${secs}s`
+        `(keyframe gap ${Number.isFinite(gap) ? gap.toFixed(2) : 'n/a'}s), ${secs}s, stored ${location}`
     );
     return manifest;
   } catch (err) {
@@ -348,22 +478,92 @@ async function generate(fileId, report) {
     await push('failed', 0, message.slice(0, 255));
     await r2Uploads.promote(file.id); // a failed preview must not hold back the R2 upload
     throw err;
+  } finally {
+    await cleanupSource();
   }
 }
 
-/** Reads a ready storyboard's manifest, or null. */
-async function readManifest(fileId) {
+/**
+ * Moves a ready local storyboard to R2 (called by the R2 upload worker once
+ * the video itself is on R2, and by the manual migration). Does nothing if
+ * there is no ready local storyboard. If a new storyboard is being made
+ * meanwhile, the copy is thrown away. Throws on R2 errors (the local one stays).
+ */
+async function moveToR2(fileId) {
+  const [rows] = await pool.query(
+    'SELECT id, storyboard_status, storyboard_location, storyboard_manifest FROM files WHERE id = ?',
+    [fileId]
+  );
+  const row = rows[0];
+  if (!row || row.storyboard_status !== 'ready' || row.storyboard_location === 'r2') return { moved: false };
+  const manifest = await readManifest(row);
+  if (!manifest) return { moved: false };
+
+  const dir = storage.storyboardDir(row.id);
+  const prefix = r2Prefix(row.id, manifest.generatedAt);
   try {
-    const text = await fs.promises.readFile(path.join(storage.storyboardDir(fileId), 'index.json'), 'utf8');
+    await uploadFolder(dir, prefix, manifest);
+  } catch (err) {
+    await r2.deletePrefix(prefix).catch(() => {});
+    throw err;
+  }
+
+  const [result] = await pool.query(
+    `UPDATE files SET storyboard_location = 'r2', storyboard_prefix = ?, storyboard_manifest = ?
+     WHERE id = ? AND storyboard_status = 'ready' AND (storyboard_location IS NULL OR storyboard_location = 'local')`,
+    [prefix, JSON.stringify(manifest), row.id]
+  );
+  if (result.affectedRows === 0) {
+    // Regenerated, deleted or already moved while we uploaded.
+    await r2.deletePrefix(prefix).catch(() => {});
+    return { moved: false };
+  }
+  await fs.promises.rm(dir, { recursive: true, force: true }).catch(() => {});
+  return { moved: true, prefix };
+}
+
+/**
+ * A ready storyboard's manifest, or null. Takes a files row (with
+ * storyboard_location and storyboard_manifest) or a file id. Storyboards made
+ * before the manifest moved into the database are read from index.json on disk.
+ */
+async function readManifest(fileOrId) {
+  let row = fileOrId;
+  if (typeof fileOrId !== 'object' || fileOrId === null) {
+    const [rows] = await pool.query(
+      'SELECT id, storyboard_location, storyboard_manifest FROM files WHERE id = ?',
+      [fileOrId]
+    );
+    row = rows[0];
+    if (!row) return null;
+  }
+  const stored = row.storyboard_manifest;
+  if (stored) {
+    try {
+      // MySQL hands JSON columns back parsed; MariaDB (JSON = LONGTEXT) as text.
+      return typeof stored === 'string' ? JSON.parse(stored) : stored;
+    } catch {
+      return null;
+    }
+  }
+  if (row.storyboard_location === 'r2') return null;
+  try {
+    const text = await fs.promises.readFile(path.join(storage.storyboardDir(row.id), 'index.json'), 'utf8');
     return JSON.parse(text);
   } catch {
     return null;
   }
 }
 
-/** Absolute path of one sheet image (number already validated by the caller). */
+/** Absolute path of one local sheet image (number already validated by the caller). */
 function sheetPath(fileId, sheet) {
-  return path.join(storage.storyboardDir(fileId), `sb_${String(sheet).padStart(3, '0')}.jpg`);
+  return path.join(storage.storyboardDir(fileId), sheetName(sheet));
+}
+
+/** R2 key of one sheet image of a storyboard stored on R2, or null. */
+function sheetKey(file, sheet) {
+  if (file.storyboard_location !== 'r2' || !file.storyboard_prefix) return null;
+  return file.storyboard_prefix + sheetName(sheet);
 }
 
 /** Startup check: logs a warning if FFmpeg/FFprobe can't be run. */
@@ -380,4 +580,4 @@ async function checkTools() {
   }
 }
 
-module.exports = { generate, readManifest, sheetPath, stopAll, checkTools };
+module.exports = { generate, moveToR2, readManifest, sheetPath, sheetKey, stopAll, checkTools };

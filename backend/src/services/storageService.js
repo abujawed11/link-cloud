@@ -132,9 +132,18 @@ function storyboardTempDir(fileId) {
   return `${storyboardDir(fileId)}.tmp`;
 }
 
+// Where the storyboard worker puts its own copy of the video while FFmpeg
+// reads it: a hard link to the local file, or a download from R2.
+function storyboardSourceDir(fileId) {
+  const id = Number(fileId);
+  if (!Number.isInteger(id) || id <= 0) throw new Error('Invalid file id');
+  return path.join(storageRoot, '.tmp', `sb-${id}`);
+}
+
 async function removeStoryboard(fileId) {
   await fs.promises.rm(storyboardDir(fileId), { recursive: true, force: true });
   await fs.promises.rm(storyboardTempDir(fileId), { recursive: true, force: true });
+  await fs.promises.rm(storyboardSourceDir(fileId), { recursive: true, force: true });
 }
 
 // R2 (see services/r2Service.js). A file's bytes are on R2 only once the
@@ -173,6 +182,7 @@ module.exports = {
   removeJobTempDir,
   storyboardDir,
   storyboardTempDir,
+  storyboardSourceDir,
   removeStoryboard,
   isOnR2,
   newR2Key,

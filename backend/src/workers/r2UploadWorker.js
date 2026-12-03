@@ -20,6 +20,7 @@ const env = require('../config/env');
 const { QUEUE_NAME, PENDING_STATES, getUploadJob, addJob } = require('../queues/r2UploadQueue');
 const storage = require('../services/storageService');
 const r2 = require('../services/r2Service');
+const storyboardService = require('../services/storyboardService');
 const { guessMime } = require('../utils/mimeGuess');
 
 // How often a video's upload checks again whether its storyboard is done.
@@ -143,6 +144,12 @@ async function upload(bullJob, token) {
       localKept = true;
     }
   }
+
+  // Its seek-bar previews follow it (a storyboard made while the video was
+  // 'queued' is already on R2; this covers one made earlier). Not fatal.
+  await storyboardService.moveToR2(file.id).catch((err) =>
+    console.warn(`R2: file ${file.id} storyboard stays on local disk: ${err.message}`)
+  );
 
   await push('r2', 100);
   const secs = Math.max(1, Math.round((Date.now() - started) / 1000));

@@ -1,6 +1,6 @@
 # Cloudflare R2 Storage – Implementation Plan
 
-Status: **steps 1–3 of 8 built** (see section 15 for what is done, how it differs from the original plan, and what is still open). Files can now be uploaded, served from R2 and purged. Keep `R2_ENABLED=false` in production until step 4 is built: storyboards for files already on R2 can't be regenerated yet. **Migration 007 is now required:** trash purge reads the new columns.
+Status: **steps 1–4 of 8 built** (see section 15 for what is done, how it differs from the original plan, and what is still open). The server side of automatic R2 storage is complete: new files and their storyboards go to R2, are served from it, regenerate from it and are purged from it. Not yet tested against real MySQL, Redis or R2 (step 8). **Migration 007 is required** before running this code.
 
 ## 1. Goal
 
@@ -197,7 +197,7 @@ The default is `--dry-run`, so running it by accident does nothing.
 1. ✅ Migration, env config, `r2Service`, plus a small connection check at startup.
 2. ✅ Upload queue and worker; hook into the three insert points (videos and non-videos, see section 15).
 3. ✅ `fileSend` redirect and proxy modes; trash purge and restore.
-4. Storyboards: manifest in the DB, upload sheets, proxy sheets, regenerate from R2. (Starting the video's upload once the storyboard finishes was already built in step 2.)
+4. ✅ Storyboards: manifest in the DB, upload sheets, proxy sheets, regenerate from R2. (Starting the video's upload once the storyboard finishes was already built in step 2.)
 5. Manual migration: service, API routes, CLI with dry-run.
 6. Frontend: badges, actions, summary panel, player reload on error.
 7. Docs: `.env.example`, `DEPLOY.md`, `DATABASE.md`.
@@ -301,15 +301,37 @@ Tested against a real Express server with a stubbed DB and dummy R2 keys (signin
 
 **Small behaviour change for local files:** a range whose end is past the file (e.g. `bytes=5-999` on a 10-byte file) is now clipped to the file's end (206) instead of 416, as RFC 7233 and R2 do. A start past the end is still 416.
 
+### Step 4: done
+| File (under `backend/`) | What was done |
+|---|---|
+| `src/services/storyboardService.js` | **Source:** new `prepareSource(file)`. A `'local'` row reads the stored file as before. Any other state hard-links the local file into `.tmp/sb-<id>/` first, so the upload worker deleting the original mid-run can't break FFmpeg (if hard links fail, it reads the original). With no local file but the video on R2, it checks free disk, then downloads to `.tmp/sb-<id>/` (size-checked, cancelled on worker shutdown). The temp copy is deleted as soon as FFmpeg is done. **Where the sheets go:** to R2 at `storyboards/<id>/<generatedAt>/` (sheets + `index.json`) when R2 is configured and the video is not `'local'`; otherwise to local disk as before. If the R2 upload of the sheets fails, the storyboard is kept on local disk and is still `ready`. **Finish:** one `UPDATE` sets `ready` plus `storyboard_location`, `storyboard_prefix` and `storyboard_manifest`; 0 rows means the file was purged, so the new images (local and R2) are deleted. The previous R2 version is deleted after the switch. New `moveToR2(fileId)` moves a ready local storyboard to R2, guarded so a regeneration meanwhile wins. `readManifest(row or id)` reads `storyboard_manifest` (parsed object from MySQL, or text from MariaDB), falling back to `index.json` on disk for storyboards made before migration 007. New `sheetKey(file, sheet)` |
+| `src/controllers/storyboardController.js` | `manifest` reads it from the row. `sheet` proxies the image from R2 when `storyboard_location = 'r2'` (same URL, auth and `Cache-Control`; `Content-Type: image/jpeg`; 502 with a readable message if R2 is down); local storyboards are served as before |
+| `src/workers/r2UploadWorker.js` | After a video is verified on R2, calls `storyboardService.moveToR2()` (failure only logged; the storyboard stays local and still works) |
+| `src/services/r2Service.js` | New `downloadToFile(key, dest, {expectedSize, abortSignal})` |
+| `src/services/storageService.js` | New `storyboardSourceDir(id)` → `.tmp/sb-<id>`; `removeStoryboard` also removes it |
+
+Tested with **real FFmpeg** on a generated 20 s video, with a stubbed DB and in-memory R2:
+- local video → local storyboard; manifest in the DB and `index.json` on disk; `readManifest` from DB text and from disk only;
+- `moveToR2` → objects uploaded, local folder removed, `sheetKey` correct; a second call does nothing;
+- regenerate with the video only on R2 → downloaded, built, uploaded, old R2 version deleted, temp copy cleaned up;
+- local copy deleted right after the hard link (row `'uploading'`) → generation still succeeds;
+- local video missing → `failed`, upload promoted;
+- file purged while generating → new R2 images deleted, nothing left behind.
+
+The controller's R2 sheet path was only syntax-checked, not run.
+
 ### Changes from the plan
 1. **`'queued'` state added** to `storage_location`. Every new file is marked `'queued'` right away (when R2 is on), instead of the storyboard queuing the upload when it finishes. The video's upload job waits for the storyboard itself. Why: if Redis lost the job, the intent was gone. A manual "Generate now" also could not tell a new file from an existing one, so it could have moved an existing file automatically. Recovery now uses `'queued'`/`'uploading'` rows.
 2. **`r2_keep_local` column added.** "Copy to R2 (keep local)" is stored on the row instead of in job data (`{deleteLocal}`), so it survives a lost job. On an `'r2'` row it means a local spare exists. Step 5 uses it for **Delete local copy**.
 3. **Videos are hooked in step 2 too**, not only non-videos, since waiting on the storyboard is handled inside the job.
+4. **Storyboards follow the video.** Sheets go to R2 only when the video is on R2 or on its way, not whenever `R2_ENABLED` is on, so a purely local file keeps a local storyboard. The upload worker moves an existing local storyboard along with its video.
+5. **`index.json` is also uploaded** next to the sheets on R2 (not in the plan). It is not read by the server (the manifest comes from the DB), but makes a prefix self-describing.
 
 ### Open items for later steps
 - ~~Step 3, trash restore and purge~~: done.
 - **Optional, not built:** `routes/health.js` reporting R2 reachability and the number of files waiting to upload (section 6).
-- **Step 4:** "Generate now" while an upload is running can fail, because the local copy is deleted under FFmpeg. Also, `generate` for a file already on R2 needs the temporary download to `.tmp/sb-<id>`.
+- ~~Step 4, Generate now during an upload, and regenerating from R2~~: done (hard link, R2 download).
+- **Step 5:** the plan's `--storyboards` CLI flag now only matters for files that are on R2 with a storyboard still on local disk (made before step 4). `storyboardService.moveToR2()` does the work. Files moved later through the upload worker already take their storyboard along.
 - **Step 6:** forward upload progress to SSE. The worker already reports `{file_id, user_id, status, progress, error}` through `job.updateProgress`, and `createQueueEvents()` exists; an `r2Events.js` like `storyboardEvents.js` is still needed.
 - **Before turning R2 on:** apply migration 007, and test steps 1–2 against real Redis, MySQL and an R2 bucket.
 
