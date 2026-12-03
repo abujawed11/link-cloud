@@ -13,6 +13,7 @@ const hlsDownloadService = require('../services/hls/hlsDownloadService');
 const jobSecrets = require('../services/jobSecrets');
 const activeJobs = require('../services/activeJobs');
 const storyboardWorker = require('./storyboardWorker');
+const r2UploadWorker = require('./r2UploadWorker');
 const r2 = require('../services/r2Service');
 
 if (env.allowPrivateTargets && env.nodeEnv === 'production') {
@@ -28,6 +29,8 @@ const stopListeningForSignals = activeJobs.listenForSignals();
 
 // Seek-bar preview thumbnails: their own queue, run from this same process.
 const stopStoryboards = storyboardWorker.start();
+// Moving finished files to Cloudflare R2: also its own queue, same process.
+const stopR2Uploads = r2UploadWorker.start();
 
 const worker = new Worker(
   QUEUE_NAME,
@@ -143,7 +146,7 @@ console.log(`Download worker started (concurrency ${env.queue.maxConcurrentGloba
 async function shutdown() {
   console.log('Worker shutting down...');
   stopListeningForSignals();
-  await Promise.all([worker.close(), stopStoryboards()]);
+  await Promise.all([worker.close(), stopStoryboards(), stopR2Uploads()]);
   process.exit(0);
 }
 process.on('SIGTERM', shutdown);

@@ -25,6 +25,7 @@ const pool = require('../../config/db');
 const env = require('../../config/env');
 const storage = require('../storageService');
 const storyboards = require('../../queues/storyboardQueue');
+const r2Uploads = require('../../queues/r2UploadQueue');
 const activeJobs = require('../activeJobs');
 const { safeGet } = require('../httpClient');
 const { httpError } = require('../ssrfGuard');
@@ -466,6 +467,7 @@ async function run(job, reporter = { progress() {} }) {
     }
 
     await storyboards.autoEnqueue(fileId, result.mime, originalName); // seek-bar previews; never throws
+    await r2Uploads.onNewFile(fileId); // after the storyboard, which it waits for; never throws
 
     const done = {
       id: job.id,

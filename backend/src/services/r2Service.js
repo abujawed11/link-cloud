@@ -54,10 +54,10 @@ const isNotFound = (err) =>
 
 /**
  * Uploads a local file to `key` (multipart for large files). `onProgress(loaded, total)`
- * is called as parts finish. Pass an AbortSignal as `signal` to cancel.
+ * is called as parts finish. Pass an AbortController as `abortController` to cancel.
  * Resolves to { key, size } where size is the local file's size at upload time.
  */
-async function uploadFile(localPath, key, { contentType, onProgress, signal } = {}) {
+async function uploadFile(localPath, key, { contentType, onProgress, abortController } = {}) {
   const { size } = await fs.promises.stat(localPath);
   const upload = new Upload({
     client: getClient(),
@@ -71,7 +71,7 @@ async function uploadFile(localPath, key, { contentType, onProgress, signal } = 
     partSize: cfg.partSizeBytes,
     queueSize: 4,
     leavePartsOnError: false,
-    abortController: signal ? { signal } : undefined,
+    abortController,
   });
   if (onProgress) upload.on('httpUploadProgress', (p) => onProgress(p.loaded || 0, size));
   await upload.done();

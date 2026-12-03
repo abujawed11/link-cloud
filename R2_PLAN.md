@@ -1,6 +1,6 @@
 # Cloudflare R2 Storage – Implementation Plan
 
-Status: **plan only, not built yet.**
+Status: **steps 1–2 of 8 built** (see section 15 for what is done, how it differs from the original plan, and what is still open). Keep `R2_ENABLED=false` until step 3 is built: files can be uploaded and their local copy deleted, but nothing serves them from R2 yet.
 
 ## 1. Goal
 
@@ -24,20 +24,24 @@ Status: **plan only, not built yet.**
 download / HLS / upload finishes
         │
         ▼
-INSERT files row (storage_location = 'local')
+INSERT files row ──► storyboard job queued (videos only)
         │
-        ├── video?  ──► storyboard job (FFmpeg reads the LOCAL file)
-        │                     │ done (ready OR failed)
-        │                     ▼
-        └── not video ──► r2-upload job
+        ▼
+storage_location = 'queued', r2-upload job added
+        │ 0. storyboard queued/processing? wait (job delayed, re-checked
+        │    every 60 s, and promoted the moment the storyboard finishes)
+        ▼
+                        r2-upload job
                               │ 1. storage_location = 'uploading'
                               │ 2. multipart upload  files/<id>/<uuid><ext>
                               │ 3. HeadObject: size == size_bytes ?
                               │ 4. storage_location = 'r2', r2_key = ...
-                              │ 5. delete local file
+                              │ 5. delete local file (unless r2_keep_local)
                               ▼
                         file served from R2
 ```
+
+**Why the intent lives on the row:** `'queued'` and `r2_keep_local` are stored in the database, not only in the BullMQ job. If Redis loses a job, recovery re-queues every `'queued'`/`'uploading'` row and keeps the "keep local" choice. A manual **Generate now** on an existing file never moves it to R2.
 
 **Why the storyboard runs first:** FFmpeg needs the video on local disk, so we build the storyboard while the file is still there, then upload. If the storyboard fails, the upload still goes ahead, because a failed preview must not hold back storage.
 
@@ -45,10 +49,11 @@ INSERT files row (storage_location = 'local')
 
 ```sql
 ALTER TABLE files
-  ADD COLUMN storage_location ENUM('local','uploading','r2') NOT NULL DEFAULT 'local' AFTER stored_name,
+  ADD COLUMN storage_location ENUM('local','queued','uploading','r2') NOT NULL DEFAULT 'local' AFTER stored_name,
   ADD COLUMN r2_key VARCHAR(255) NULL AFTER storage_location,
   ADD COLUMN r2_uploaded_at TIMESTAMP NULL AFTER r2_key,
   ADD COLUMN r2_error VARCHAR(255) NULL AFTER r2_uploaded_at,
+  ADD COLUMN r2_keep_local BOOLEAN NOT NULL DEFAULT FALSE AFTER r2_error,
   -- storyboards
   ADD COLUMN storyboard_location ENUM('local','r2') NULL AFTER storyboard_error,
   ADD COLUMN storyboard_prefix VARCHAR(255) NULL AFTER storyboard_location,
@@ -57,6 +62,7 @@ ALTER TABLE files
 ```
 
 - Every existing row gets `storage_location = 'local'`, so nothing about current files changes.
+- `'queued'` = still local, waiting to upload. `r2_keep_local` = keep the local copy after uploading ("Copy to R2"); on an `'r2'` row it means a local spare exists.
 - `stored_name` stays (it must be unique and is used for the local name). For R2 files it simply no longer points at anything on disk.
 - `storyboard_manifest` replaces reading `index.json` from disk, for local and R2 storyboards alike.
 - `schema.sql` gets the same columns so fresh installs match.
@@ -87,8 +93,8 @@ New packages: `@aws-sdk/client-s3`, `@aws-sdk/lib-storage`, `@aws-sdk/s3-request
 | File | Purpose |
 |---|---|
 | `src/services/r2Service.js` | S3 client for R2. `uploadFile(localPath, key, contentType)` (multipart, with progress), `headObject`, `deleteObject`, `deletePrefix`, `getObjectStream(key, range)`, `signedGetUrl(key, {fileName, contentType, inline})` |
-| `src/queues/r2UploadQueue.js` | BullMQ queue `r2-uploads`, built like `storyboardQueue.js`: one job per file (`r2-<id>`), 5 attempts with exponential backoff, `enqueueUpload(fileId, {deleteLocal})` |
-| `src/workers/r2UploadWorker.js` | Started from `downloadWorker.js` (as the storyboard worker is), so no new PM2 entry is needed. Runs the steps in section 3. On startup it re-queues rows stuck at `'uploading'` |
+| `src/queues/r2UploadQueue.js` | BullMQ queue `r2-uploads`, built like `storyboardQueue.js`: one job per file (`r2-<id>`), 5 attempts with exponential backoff. `enqueueUpload(fileId, {keepLocal})`, `onNewFile(fileId)`, `promote(fileId)`, `cancelUpload(fileId)` |
+| `src/workers/r2UploadWorker.js` | Started from `downloadWorker.js` (as the storyboard worker is), so no new PM2 entry is needed. Runs the steps in section 3. On startup it re-queues `'queued'`/`'uploading'` rows with no live job |
 | `src/services/r2Migration.js` | Shared logic for moving existing files (section 8) |
 | `src/scripts/r2Migrate.js` | CLI: `npm run r2:migrate` |
 | `src/db/migrations/007_r2_storage.sql` | Section 4 |
@@ -98,8 +104,8 @@ New packages: `@aws-sdk/client-s3`, `@aws-sdk/lib-storage`, `@aws-sdk/s3-request
 |---|---|
 | `config/env.js`, `.env.example` | `r2` block |
 | `services/storageService.js` | `isOnR2(file)`; `newR2Key(fileId, ext)` returns `files/<id>/<uuid><ext>` (no user file names in keys) |
-| `services/downloadService.js` (~line 595), `hls/hlsDownloadService.js` (~458), `uploadService.js` (~151) | After the insert: videos keep calling `autoEnqueue` for the storyboard, which then starts the upload; everything else calls `r2UploadQueue.enqueueUpload` directly. Does nothing when R2 is off |
-| `services/storyboardService.js` | (a) After sheets are built and R2 is on, upload them to `storyboards/<id>/<generatedAt>/`, save the manifest to the DB, delete the local folder and remove the old prefix. (b) When finished (ready **or** failed), queue the R2 upload of the video if it is still local. (c) **Regenerate for a video already on R2:** download it to `.tmp/sb-<id>`, run FFmpeg, then delete the temp copy. FFmpeg still only reads local files. (d) `readManifest` reads `storyboard_manifest` |
+| `services/downloadService.js` (~line 595), `hls/hlsDownloadService.js` (~458), `uploadService.js` (~151) | After the insert and the storyboard `autoEnqueue`, call `r2UploadQueue.onNewFile` for every file. A video's job waits for its storyboard. Does nothing when R2 is off |
+| `services/storyboardService.js` | (a) After sheets are built and R2 is on, upload them to `storyboards/<id>/<generatedAt>/`, save the manifest to the DB, delete the local folder and remove the old prefix. (b) When finished (ready **or** failed), `promote` the video's waiting R2 job (built in step 2). (c) **Regenerate for a video already on R2:** download it to `.tmp/sb-<id>`, run FFmpeg, then delete the temp copy. FFmpeg still only reads local files. (d) `readManifest` reads `storyboard_manifest` |
 | `controllers/storyboardController.js` | `sheet`: when on R2, **proxy** the image from R2 through the API (small files; auth and cache headers stay exactly as today; no client changes) |
 | `services/fileSend.js` | `sendInline` / `sendAttachment`: local behaves as today. On R2, mode `redirect` returns a 302 to a signed URL (with `response-content-type`, and `response-content-disposition` for downloads); mode `proxy` streams `GetObject` with the client's `Range` header passed through. **Timing-gap fix:** if the local file is missing (`stat`/`sendFile` ENOENT), read the row again; if it is now `'r2'`, serve from R2 instead of returning 404. This covers a request that read the row just before the upload worker deleted the local copy |
 | `services/trashService.js` | `purge`: delete the R2 object and storyboard prefix as well as local files. If an upload is running, it notices the row is gone afterwards and deletes the object it just made |
@@ -188,10 +194,10 @@ The default is `--dry-run`, so running it by accident does nothing.
 
 ## 12. Build order
 
-1. Migration, env config, `r2Service`, plus a small connection check at startup.
-2. Upload queue and worker; hook into the three insert points (non-videos first).
+1. ✅ Migration, env config, `r2Service`, plus a small connection check at startup.
+2. ✅ Upload queue and worker; hook into the three insert points (videos and non-videos, see section 15).
 3. `fileSend` redirect and proxy modes; trash purge.
-4. Storyboards: manifest in the DB, upload sheets, proxy sheets, upload the video once the storyboard finishes, regenerate from R2.
+4. Storyboards: manifest in the DB, upload sheets, proxy sheets, regenerate from R2. (Starting the video's upload once the storyboard finishes was already built in step 2.)
 5. Manual migration: service, API routes, CLI with dry-run.
 6. Frontend: badges, actions, summary panel, player reload on error.
 7. Docs: `.env.example`, `DEPLOY.md`, `DATABASE.md`.
@@ -249,3 +255,43 @@ Size: about 600–800 lines including frontend and CLI.
 | Progress polling | Same pattern as storyboard progress: poll `r2/active` while anything is uploading, then stop |
 | `Services/PlayerEngine.cs` (optional) | For direct LibVLC streaming only: on a 403 or open error, reopen from `BuildStreamUrl()` at the current position (covers the fallback risk in 14.1) |
 | `Services/AppLog.cs` | Also redact `X-Amz-Signature=` / `X-Amz-Credential=` in case an R2 URL ever reaches the log |
+
+## 15. Progress log
+
+### Step 1: done
+| File (under `backend/`) | What was done |
+|---|---|
+| `src/db/migrations/007_r2_storage.sql` | New. All columns from section 4, plus `'queued'` and `r2_keep_local` (see "Changes from the plan" below). **Not applied to any database yet.** Run `npm run db:migrate` |
+| `src/db/schema.sql` | Same columns and index, so fresh installs match |
+| `src/config/env.js` | `r2` block. Out-of-range values are adjusted: TTL at most 7 days, upload concurrency 1–8, part size 5–512 MB |
+| `.env.example` | R2 section, `R2_ENABLED=false` by default |
+| `package.json` | `@aws-sdk/client-s3`, `@aws-sdk/lib-storage`, `@aws-sdk/s3-request-presigner` installed |
+| `src/services/r2Service.js` | New. `uploadFile` (multipart, progress, `abortController`), `putBuffer` (small bodies, for storyboard sheets), `headObject`, `deleteObject`, `deletePrefix` (refuses a prefix not ending in `/`), `getObjectStream(key, range)`, `signedGetUrl(key, {fileName, contentType, inline, expiresIn})` (`attachment` with a UTF-8 `filename*`), `checkConnection`, `startupCheck` |
+| `src/index.js`, `src/workers/downloadWorker.js` | Call `r2.startupCheck()`. `R2_ENABLED=true` without keys stops the process and names the missing settings. If the keys are set, the bucket is checked in the background and the result is only logged |
+
+Tested offline with dummy keys: signed URL host, expiry and file name; prefix guard; the startup check exits when keys are missing and continues when R2 is off.
+
+### Step 2: done
+| File (under `backend/`) | What was done |
+|---|---|
+| `src/queues/r2UploadQueue.js` | New. Queue `r2-uploads`, job id `r2-<id>`, 5 attempts, exponential backoff from 30 s. `enqueueUpload(fileId, {keepLocal})` sets the row to `'queued'` (only from `'local'`/`'queued'`) and adds the job. `addJob` (used by recovery), `onNewFile(fileId)` (no-op when R2 is off, never throws), `promote(fileId)`, `cancelUpload(fileId)`, `createQueueEvents()` (for step 6) |
+| `src/workers/r2UploadWorker.js` | New. Steps in section 3. A video whose storyboard is `queued`/`processing` waits through `moveToDelayed` (60 s), which uses no attempt. Reuses an earlier attempt's `r2_key`. Sets `'r2'` before deleting the local copy. If the local delete fails, it sets `r2_keep_local = 1` instead of failing. A missing local file, or a local size different from `size_bytes`, fails at once with no retries. After the last attempt the row goes back to `'local'` with `r2_error`. If the row was purged mid-upload, the new object is deleted. On shutdown, running uploads are aborted and their rows return to `'queued'`. On startup, it re-queues `'queued'`/`'uploading'` rows (not trashed) with no live job. It is not started if the R2 keys are missing. Exports `processJob` for tests |
+| `src/workers/downloadWorker.js` | Starts and stops the R2 upload worker alongside the storyboard worker |
+| `src/services/downloadService.js`, `hls/hlsDownloadService.js`, `uploadService.js` | `r2Uploads.onNewFile(fileId)` right **after** `storyboards.autoEnqueue` (that order matters: the storyboard must be marked `queued` first, so the upload waits for it) |
+| `src/services/storyboardService.js` | On `ready` and on `failed`, `r2Uploads.promote(fileId)` so a waiting upload starts at once. This never creates a job |
+| `src/services/storageService.js` | `isOnR2(file)`, `newR2Key(fileId, ext)` → `files/<id>/<uuid><ext>` |
+
+Tested with stubbed DB, BullMQ and R2: move; copy (keep local); waiting for the storyboard; local file missing; retryable error and then the final attempt; trashed; existing (`'local'`) file skipped; purged during the upload. **Not yet run against real Redis, MySQL or R2** (Redis was not running locally).
+
+### Changes from the plan
+1. **`'queued'` state added** to `storage_location`. Every new file is marked `'queued'` right away (when R2 is on), instead of the storyboard queuing the upload when it finishes. The video's upload job waits for the storyboard itself. Why: if Redis lost the job, the intent was gone. A manual "Generate now" also could not tell a new file from an existing one, so it could have moved an existing file automatically. Recovery now uses `'queued'`/`'uploading'` rows.
+2. **`r2_keep_local` column added.** "Copy to R2 (keep local)" is stored on the row instead of in job data (`{deleteLocal}`), so it survives a lost job. On an `'r2'` row it means a local spare exists. Step 5 uses it for **Delete local copy**.
+3. **Videos are hooked in step 2 too**, not only non-videos, since waiting on the storyboard is handled inside the job.
+
+### Open items for later steps
+- **Step 3, trash restore:** restoring a file that was trashed while `'queued'` must call `r2UploadQueue.addJob(id)`. The job skips trashed files and leaves them `'queued'`, and recovery ignores trashed rows.
+- **Step 3, trash purge:** call `r2UploadQueue.cancelUpload(id)`, and delete `r2_key` and the storyboard prefix. (A purge *during* an upload is already handled by the worker.)
+- **Step 4:** "Generate now" while an upload is running can fail, because the local copy is deleted under FFmpeg. Also, `generate` for a file already on R2 needs the temporary download to `.tmp/sb-<id>`.
+- **Step 6:** forward upload progress to SSE. The worker already reports `{file_id, user_id, status, progress, error}` through `job.updateProgress`, and `createQueueEvents()` exists; an `r2Events.js` like `storyboardEvents.js` is still needed.
+- **Before turning R2 on:** apply migration 007, and test steps 1–2 against real Redis, MySQL and an R2 bucket.
+

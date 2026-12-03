@@ -137,6 +137,19 @@ async function removeStoryboard(fileId) {
   await fs.promises.rm(storyboardTempDir(fileId), { recursive: true, force: true });
 }
 
+// R2 (see services/r2Service.js). A file's bytes are on R2 only once the
+// upload is verified; 'queued' and 'uploading' rows are still served locally.
+function isOnR2(file) {
+  return file?.storage_location === 'r2' && !!file.r2_key;
+}
+
+// R2 object key for a file: files/<id>/<uuid><ext>. Never contains the user's file name.
+function newR2Key(fileId, ext) {
+  const id = Number(fileId);
+  if (!Number.isInteger(id) || id <= 0) throw new Error('Invalid file id');
+  return `files/${id}/${crypto.randomUUID()}${safeExtension(ext)}`;
+}
+
 async function removeFile(storedName) {
   try {
     await fs.promises.unlink(filePath(storedName));
@@ -161,4 +174,6 @@ module.exports = {
   storyboardDir,
   storyboardTempDir,
   removeStoryboard,
+  isOnR2,
+  newR2Key,
 };

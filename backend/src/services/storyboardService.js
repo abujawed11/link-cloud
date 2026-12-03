@@ -10,6 +10,7 @@ const { spawn } = require('child_process');
 const pool = require('../config/db');
 const env = require('../config/env');
 const storage = require('./storageService');
+const r2Uploads = require('../queues/r2UploadQueue');
 const { isVideoFile } = require('../utils/mimeGuess');
 
 const TILE_WIDTH = 160;
@@ -325,6 +326,7 @@ async function generate(fileId, report) {
 
     await setStatus(file.id, 'ready', 100);
     await push('ready', 100);
+    await r2Uploads.promote(file.id); // an R2 upload waiting on this storyboard can go now
     const secs = Math.round((Date.now() - started) / 1000);
     console.log(
       `Storyboard for file ${file.id}: ${count} frames, ${sheets} sheet(s), ${mode} mode ` +
@@ -344,6 +346,7 @@ async function generate(fileId, report) {
     console.error(`Storyboard for file ${file.id} failed:`, err.message);
     await setStatus(file.id, 'failed', 0, message).catch(() => {});
     await push('failed', 0, message.slice(0, 255));
+    await r2Uploads.promote(file.id); // a failed preview must not hold back the R2 upload
     throw err;
   }
 }

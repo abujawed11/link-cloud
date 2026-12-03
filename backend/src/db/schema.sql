@@ -17,11 +17,14 @@ CREATE TABLE IF NOT EXISTS files (
   display_name VARCHAR(512) NULL,
   stored_name VARCHAR(255) NOT NULL UNIQUE,
   -- Where the bytes live (see migrations/007): 'local' = STORAGE_DIR/<stored_name>,
-  -- 'uploading' = still served locally while the R2 upload runs, 'r2' = at r2_key.
-  storage_location ENUM('local','uploading','r2') NOT NULL DEFAULT 'local',
+  -- 'queued' = local, waiting for its R2 upload, 'uploading' = still served
+  -- locally while the R2 upload runs, 'r2' = at r2_key.
+  storage_location ENUM('local','queued','uploading','r2') NOT NULL DEFAULT 'local',
   r2_key VARCHAR(255) NULL,
   r2_uploaded_at TIMESTAMP NULL,
   r2_error VARCHAR(255) NULL,
+  -- Keep the local copy after uploading ("Copy to R2"); on an 'r2' row, a local spare exists.
+  r2_keep_local BOOLEAN NOT NULL DEFAULT FALSE,
   size_bytes BIGINT UNSIGNED NOT NULL DEFAULT 0,
   mime_type VARCHAR(255) NULL,
   source_url TEXT NOT NULL,
