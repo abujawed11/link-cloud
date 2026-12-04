@@ -14,6 +14,7 @@ const pool = require('../config/db');
 const env = require('../config/env');
 const storage = require('./storageService');
 const storyboards = require('../queues/storyboardQueue');
+const mediaInfo = require('../queues/mediaInfoQueue');
 const r2Uploads = require('../queues/r2UploadQueue');
 const { safeGet } = require('./httpClient');
 const { httpError } = require('./ssrfGuard');
@@ -599,6 +600,7 @@ async function run(job, reporter = { progress() {} }) {
     );
     storedName = null; // the file row owns it now
     await storyboards.autoEnqueue(result.insertId, mimeType, originalName); // seek-bar previews; never throws
+    await mediaInfo.autoEnqueue(result.insertId, mimeType, originalName); // library thumbnail + media info; never throws
     await r2Uploads.onNewFile(result.insertId); // after the storyboard, which it waits for; never throws
 
     const doneSnapshot = {

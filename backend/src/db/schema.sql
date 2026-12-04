@@ -41,9 +41,20 @@ CREATE TABLE IF NOT EXISTS files (
   storyboard_location ENUM('local','r2') NULL,
   storyboard_prefix VARCHAR(255) NULL,
   storyboard_manifest JSON NULL,
+  -- Library thumbnail + media info (see migrations/008): made once per file
+  -- by the media-info job. The thumbnail is storage/.thumbnails/<id>.jpg
+  -- ('local') or thumb_key on R2.
+  media_status ENUM('none','queued','processing','ready','failed') NOT NULL DEFAULT 'none',
+  media_error VARCHAR(255) NULL,
+  media_info JSON NULL,
+  duration_ms BIGINT UNSIGNED NULL,
+  thumb_location ENUM('local','r2') NULL,
+  thumb_key VARCHAR(255) NULL,
+  thumb_generated_at TIMESTAMP NULL,
   FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE,
   INDEX idx_files_user_deleted (user_id, deleted_at),
-  INDEX idx_files_storage (storage_location)
+  INDEX idx_files_storage (storage_location),
+  INDEX idx_files_media_status (media_status)
 );
 
 CREATE TABLE IF NOT EXISTS jobs (

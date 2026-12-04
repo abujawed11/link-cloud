@@ -9,6 +9,7 @@ const env = require('../config/env');
 const storage = require('./storageService');
 const r2 = require('./r2Service');
 const storyboards = require('../queues/storyboardQueue');
+const mediaInfo = require('../queues/mediaInfoQueue');
 const r2Uploads = require('../queues/r2UploadQueue');
 
 /**
@@ -23,7 +24,7 @@ const r2Uploads = require('../queues/r2UploadQueue');
  */
 async function purge(file) {
   const [rows] = await pool.query(
-    'SELECT id, stored_name, r2_key, storyboard_location, storyboard_prefix FROM files WHERE id = ?',
+    'SELECT id, stored_name, r2_key, storyboard_location, storyboard_prefix, thumb_location, thumb_key FROM files WHERE id = ?',
     [file.id]
   );
   const row = rows[0];
@@ -32,16 +33,19 @@ async function purge(file) {
   // Stop work queued for it first (a job already running notices the row is gone).
   await r2Uploads.cancelUpload(row.id).catch(() => {});
   await storyboards.cancelStoryboard(row.id).catch(() => {});
+  await mediaInfo.cancelMediaInfo(row.id).catch(() => {});
 
   // r2_key can be set on a row that isn't 'r2' (an upload that failed after
   // its object was written), so check the key, not storage_location.
-  if (row.r2_key || row.storyboard_location === 'r2' || row.storyboard_prefix) {
+  if (row.r2_key || row.storyboard_location === 'r2' || row.storyboard_prefix || row.thumb_key) {
     try {
       if (row.r2_key) await r2.deleteObject(row.r2_key);
       // Every storyboard version of this file, not just the current prefix.
       if (row.storyboard_location === 'r2' || row.storyboard_prefix) {
         await r2.deletePrefix(`storyboards/${Number(row.id)}/`);
       }
+      // Every thumbnail version too.
+      if (row.thumb_key) await r2.deletePrefix(`thumbnails/${Number(row.id)}/`);
     } catch (err) {
       throw Object.assign(new Error(`Could not delete the file from cloud storage: ${err.message}`), { status: 502, expose: true });
     }
@@ -49,6 +53,7 @@ async function purge(file) {
 
   await storage.removeFile(row.stored_name);
   await storage.removeStoryboard(row.id).catch(() => {});
+  await storage.removeThumbnail(row.id).catch(() => {});
   await pool.query('DELETE FROM files WHERE id = ?', [row.id]);
 }
 

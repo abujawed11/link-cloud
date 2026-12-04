@@ -4,6 +4,7 @@ const downloadService = require('../services/downloadService');
 const storage = require('../services/storageService');
 const events = require('../services/jobEvents');
 const storyboardEvents = require('../services/storyboardEvents');
+const mediaInfoEvents = require('../services/mediaInfoEvents');
 const r2Events = require('../services/r2Events');
 const activeJobs = require('../services/activeJobs');
 const { addDownloadJob, getBullJob } = require('../queues/downloadQueue');
@@ -319,6 +320,15 @@ data: ${JSON.stringify(snap)}
     : r2Events.subscribe(req.user.id, (snap) => {
         res.write(`event: r2\ndata: ${JSON.stringify(snap)}\n\n`);
       });
+  // Library thumbnails / media info: { file_id, media_status, media_info, duration_ms, thumb_generated_at, error }.
+  const unsubscribeMediaInfo = jobId
+    ? () => {}
+    : mediaInfoEvents.subscribe(req.user.id, (snap) => {
+        res.write(`event: media-info
+data: ${JSON.stringify(snap)}
+
+`);
+      });
   const heartbeat = setInterval(() => res.write(': ping\n\n'), 25000);
 
   const close = () => {
@@ -326,6 +336,7 @@ data: ${JSON.stringify(snap)}
     unsubscribe();
     unsubscribeStoryboards();
     unsubscribeR2();
+    unsubscribeMediaInfo();
     res.end();
   };
   req.on('close', close);

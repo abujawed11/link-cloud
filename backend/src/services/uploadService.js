@@ -26,6 +26,7 @@ const pool = require('../config/db');
 const env = require('../config/env');
 const storage = require('./storageService');
 const storyboards = require('../queues/storyboardQueue');
+const mediaInfo = require('../queues/mediaInfoQueue');
 const r2Uploads = require('../queues/r2UploadQueue');
 const { userUsageBytes } = require('./downloadService');
 const { httpError } = require('./ssrfGuard');
@@ -161,6 +162,7 @@ async function finish(row) {
   }
   await pool.query("UPDATE uploads SET status = 'done', file_id = ? WHERE id = ?", [fileId, row.id]);
   await storyboards.autoEnqueue(fileId, row.mime_type, row.original_name); // seek-bar previews; never throws
+  await mediaInfo.autoEnqueue(fileId, row.mime_type, row.original_name); // library thumbnail + media info; never throws
   await r2Uploads.onNewFile(fileId); // after the storyboard, which it waits for; never throws
   const [files] = await pool.query(
     `SELECT id, original_name, size_bytes, mime_type, source_url, created_at,

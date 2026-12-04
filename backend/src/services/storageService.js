@@ -161,6 +161,19 @@ async function removeStoryboard(fileId) {
   await fs.promises.rm(storyboardSourceDir(fileId), { recursive: true, force: true });
 }
 
+// Library thumbnail of one file (see services/mediaInfoService.js): one JPEG,
+// keyed by the numeric file id only, in a dot-prefixed folder like .storyboards.
+function thumbnailPath(fileId) {
+  const id = Number(fileId);
+  if (!Number.isInteger(id) || id <= 0) throw new Error('Invalid file id');
+  return path.join(storageRoot, '.thumbnails', `${id}.jpg`);
+}
+
+async function removeThumbnail(fileId) {
+  await fs.promises.rm(thumbnailPath(fileId), { force: true });
+  await fs.promises.rm(`${thumbnailPath(fileId)}.tmp`, { force: true });
+}
+
 // R2 (see services/r2Service.js). A file's bytes are on R2 only once the
 // upload is verified; 'queued' and 'uploading' rows are still served locally.
 function isOnR2(file) {
@@ -198,6 +211,8 @@ module.exports = {
   storyboardDir,
   storyboardTempDir,
   storyboardSourceDir,
+  thumbnailPath,
+  removeThumbnail,
   removeStoryboard,
   isOnR2,
   newR2Key,

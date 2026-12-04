@@ -61,4 +61,9 @@ function isVideoFile(contentType, filename) {
   return /^video\//.test(guessMime(contentType, filename) || '');
 }
 
-module.exports = { guessMime, isVideoFile, GENERIC_TYPES, BY_EXT };
+// Is this stored file a video or audio file (and so gets media info)?
+function isMediaFile(contentType, filename) {
+  return /^(video|audio)\//.test(guessMime(contentType, filename) || '');
+}
+
+module.exports = { guessMime, isVideoFile, isMediaFile, GENERIC_TYPES, BY_EXT };

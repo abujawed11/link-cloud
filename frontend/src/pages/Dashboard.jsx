@@ -105,7 +105,24 @@ export default function Dashboard({ user, onLogout, onUnauthorized }) {
     [loadFiles]
   )
 
-  useJobStream(applyProgress, applyStoryboard, applyR2)
+  // Thumbnail / media info status: patch the file in place (the new
+  // thumb_generated_at makes the thumbnail <img> load the new image).
+  const applyMediaInfo = useCallback((snap) => {
+    setFiles((current) =>
+      current.map((f) => {
+        if (Number(f.id) !== Number(snap.file_id)) return f
+        const next = { ...f, media_status: snap.media_status, media_error: snap.error ?? null }
+        if (snap.media_status === 'ready') {
+          next.media_info = snap.media_info ?? null
+          next.duration_ms = snap.duration_ms ?? null
+          next.thumb_generated_at = snap.thumb_generated_at ?? null
+        }
+        return next
+      })
+    )
+  }, [])
+
+  useJobStream(applyProgress, applyStoryboard, applyR2, applyMediaInfo)
 
   // Fallback for a dropped stream: while any file waits for or is uploading
   // to R2, refresh the list now and then so its badge can't get stuck.

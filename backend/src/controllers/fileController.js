@@ -26,12 +26,21 @@ async function findOwned(id, userId, { trashed = false } = {}) {
 const PUBLIC_COLUMNS =
   'id, original_name, display_name, size_bytes, mime_type, source_url, created_at, ' +
   'storyboard_status, storyboard_progress, storyboard_error, ' +
-  'storage_location, r2_error, r2_keep_local';
+  'storage_location, r2_error, r2_keep_local, ' +
+  'media_status, media_error, media_info, duration_ms, thumb_generated_at';
 
 function toPublic(f) {
   // r2_progress: live upload percentage for 'queued'/'uploading' files (see services/r2Events.js).
   const out = r2Events.withLive({ ...f, mime_type: guessMime(f.mime_type, f.original_name) });
   if ('r2_keep_local' in out) out.r2_keep_local = !!out.r2_keep_local;
+  if (typeof out.media_info === 'string') {
+    // MySQL hands JSON columns back parsed; MariaDB (JSON = LONGTEXT) as text.
+    try {
+      out.media_info = JSON.parse(out.media_info);
+    } catch {
+      out.media_info = null;
+    }
+  }
   return out;
 }
 

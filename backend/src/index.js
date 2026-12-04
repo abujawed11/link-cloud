@@ -4,6 +4,7 @@ const { ensureStorage } = require('./services/storageService');
 const { recoverOrphanedJobs, expireStalePaused } = require('./db/recovery');
 const queueBridge = require('./services/queueBridge');
 const storyboardEvents = require('./services/storyboardEvents');
+const mediaInfoEvents = require('./services/mediaInfoEvents');
 const r2Events = require('./services/r2Events');
 const uploads = require('./services/uploadService');
 const trash = require('./services/trashService');
@@ -25,6 +26,8 @@ r2.startupCheck('api');
 queueBridge.start();
 // Same for storyboard (seek-bar preview) progress.
 storyboardEvents.start();
+// And library thumbnail / media info updates.
+mediaInfoEvents.start();
 // And R2 upload progress.
 r2Events.start();
 

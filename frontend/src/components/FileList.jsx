@@ -6,8 +6,9 @@ import {
   generateStoryboard,
   queueManyToR2,
   queueToR2,
+  thumbnailUrl,
 } from '../api/client'
-import { formatBytes, formatDate, summarizeSkipped } from '../utils/format'
+import { formatBytes, formatDate, formatDuration, summarizeSkipped } from '../utils/format'
 import MediaPlayer from './MediaPlayer'
 
 const PREVIEWABLE = /^(video|audio|image)\//
@@ -224,6 +225,7 @@ Each one is uploaded and checked, then its copy on the server disk is deleted.`)
                       aria-label={`Select ${f.original_name}`}
                     />
                   )}
+                  <Thumbnail file={f} />
                   <span className="url" title={f.original_name}>
                     {f.original_name}
                   </span>
@@ -250,7 +252,10 @@ Each one is uploaded and checked, then its copy on the server disk is deleted.`)
                   </span>
                 </div>
                 <p className="muted small">
-                  {formatBytes(f.size_bytes)} &middot; {formatDate(f.created_at)}
+                  {formatBytes(f.size_bytes)}
+                  {f.duration_ms > 0 && <> &middot; {formatDuration(f.duration_ms / 1000)}</>}
+                  {f.media_info?.height > 0 && <> &middot; {f.media_info.width}×{f.media_info.height}</>}
+                  {' '}&middot; {formatDate(f.created_at)}
                   {badge && (
                     <>
                       {' '}
@@ -290,6 +295,27 @@ Each one is uploaded and checked, then its copy on the server disk is deleted.`)
       )}
       {preview && <MediaPlayer file={preview} onClose={() => setPreviewId(null)} />}
     </section>
+  )
+}
+
+// Library thumbnail (made by the server once per file). Video and audio
+// files get a fixed-size box, so rows line up while thumbnails are still
+// being made; other files get none.
+function Thumbnail({ file }) {
+  const [broken, setBroken] = useState(null)
+  if (!/^(video|audio)\//.test(file.mime_type || '')) return null
+  const url = thumbnailUrl(file)
+  const busy = file.media_status === 'queued' || file.media_status === 'processing'
+  return (
+    <span className={`thumb${busy ? ' thumb-busy' : ''}`} title={busy ? 'Making thumbnail…' : undefined}>
+      {url && broken !== url ? (
+        <img src={url} alt="" loading="lazy" onError={() => setBroken(url)} />
+      ) : (
+        <span className="thumb-icon" aria-hidden="true">
+          {/^audio\//.test(file.mime_type || '') ? '♪' : '▶'}
+        </span>
+      )}
+    </span>
   )
 }
 

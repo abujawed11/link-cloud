@@ -40,6 +40,15 @@ export async function getStoryboard(fileId) {
 
 export const storyboardSheetUrl = (fileId, sheet) => `/api/files/${fileId}/storyboard/${sheet}.jpg`
 
+// ───── Library thumbnails + media info ─────
+// Made once per file by the server, see link-cloud-windows/docs/library-thumbnails.md.
+
+/** The file's thumbnail URL, or null when it has none. `v` makes each version cacheable for good. */
+export const thumbnailUrl = (file) =>
+  file.thumb_generated_at
+    ? `/api/files/${file.id}/thumbnail?v=${encodeURIComponent(file.thumb_generated_at)}`
+    : null
+
 // ───── Cloudflare R2 storage ─────
 // See R2_PLAN.md. Move = upload, verify, delete the local copy;
 // Copy = upload, verify, keep the local copy. The worker does the upload;

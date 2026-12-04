@@ -5,7 +5,8 @@ const state = require('../controllers/stateController');
 const storyboard = require('../controllers/storyboardController');
 const r2 = require('../controllers/r2Controller');
 const { requireAuth, requireAuthQueryOrCookie } = require('../middleware/auth');
-const { storyboardLimiter, r2Limiter } = require('../middleware/rateLimit');
+const mediaInfo = require('../controllers/mediaInfoController');
+const { storyboardLimiter, r2Limiter, mediaInfoLimiter } = require('../middleware/rateLimit');
 
 router.get('/', requireAuth, c.list);
 
@@ -21,6 +22,12 @@ router.post('/storyboards/generate-missing', requireAuth, storyboardLimiter, sto
 router.post('/:id/storyboard', requireAuth, storyboardLimiter, storyboard.generate);
 router.get('/:id/storyboard', requireAuth, storyboard.manifest);
 router.get('/:id/storyboard/:sheet', requireAuth, storyboard.sheet);
+
+// Library thumbnails + media info (docs/library-thumbnails.md in
+// link-cloud-windows). Fixed paths before /:id.
+router.get('/media-info/active', requireAuth, mediaInfo.active);
+router.post('/:id/media-info', requireAuth, mediaInfoLimiter, mediaInfo.regenerate);
+router.get('/:id/thumbnail', requireAuth, mediaInfo.thumbnail);
 
 // Moving existing files to Cloudflare R2 by hand (see R2_PLAN.md). Fixed paths before /:id.
 router.get('/r2/summary', requireAuth, r2.summary);

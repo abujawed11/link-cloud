@@ -14,6 +14,7 @@ const jobSecrets = require('../services/jobSecrets');
 const activeJobs = require('../services/activeJobs');
 const storyboardWorker = require('./storyboardWorker');
 const r2UploadWorker = require('./r2UploadWorker');
+const mediaInfoWorker = require('./mediaInfoWorker');
 const r2 = require('../services/r2Service');
 
 if (env.allowPrivateTargets && env.nodeEnv === 'production') {
@@ -31,6 +32,8 @@ const stopListeningForSignals = activeJobs.listenForSignals();
 const stopStoryboards = storyboardWorker.start();
 // Moving finished files to Cloudflare R2: also its own queue, same process.
 const stopR2Uploads = r2UploadWorker.start();
+// Library thumbnails + media info: its own queue, same process.
+const stopMediaInfo = mediaInfoWorker.start();
 
 const worker = new Worker(
   QUEUE_NAME,
@@ -146,7 +149,7 @@ console.log(`Download worker started (concurrency ${env.queue.maxConcurrentGloba
 async function shutdown() {
   console.log('Worker shutting down...');
   stopListeningForSignals();
-  await Promise.all([worker.close(), stopStoryboards(), stopR2Uploads()]);
+  await Promise.all([worker.close(), stopStoryboards(), stopR2Uploads(), stopMediaInfo()]);
   process.exit(0);
 }
 process.on('SIGTERM', shutdown);
