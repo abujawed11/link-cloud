@@ -6,6 +6,7 @@ const events = require('../services/jobEvents');
 const storyboardEvents = require('../services/storyboardEvents');
 const mediaInfoEvents = require('../services/mediaInfoEvents');
 const r2Events = require('../services/r2Events');
+const libraryEvents = require('../services/libraryEvents');
 const activeJobs = require('../services/activeJobs');
 const { addDownloadJob, getBullJob } = require('../queues/downloadQueue');
 const { assertUrlAllowed, httpError } = require('../services/ssrfGuard');
@@ -291,6 +292,9 @@ function stream(req, res, jobId) {
   });
   res.flushHeaders?.();
   res.write('retry: 3000\n\n');
+  // The all-jobs stream says hello first: clients treat it as "the stream is
+  // live" and, after a reconnect, reload once to catch what they missed.
+  if (!jobId) res.write(`event: hello\ndata: ${JSON.stringify({ server_time: new Date().toISOString() })}\n\n`);
 
   const send = (snapshot) => {
     if (jobId && Number(snapshot.id) !== Number(jobId)) return;
@@ -329,6 +333,12 @@ data: ${JSON.stringify(snap)}
 
 `);
       });
+  // The file list changed: { type: 'added' | 'updated' | 'removed', file_ids, reason, user_id }.
+  const unsubscribeLibrary = jobId
+    ? () => {}
+    : libraryEvents.subscribe(req.user.id, (event) => {
+        res.write(`event: library\ndata: ${JSON.stringify(event)}\n\n`);
+      });
   const heartbeat = setInterval(() => res.write(': ping\n\n'), 25000);
 
   const close = () => {
@@ -337,6 +347,7 @@ data: ${JSON.stringify(snap)}
     unsubscribeStoryboards();
     unsubscribeR2();
     unsubscribeMediaInfo();
+    unsubscribeLibrary();
     res.end();
   };
   req.on('close', close);

@@ -479,6 +479,7 @@ async function run(job, reporter = { progress() {} }) {
       bytes_downloaded: size,
       bytes_total: size,
       file_id: fileId,
+      kind: 'hls', // the API's library event uses it as the reason
     };
     await updateJob(job.id, { status: 'done', progress: 100, bytes_downloaded: size, bytes_total: size, file_id: fileId });
     report(done);

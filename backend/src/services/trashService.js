@@ -11,6 +11,7 @@ const r2 = require('./r2Service');
 const storyboards = require('../queues/storyboardQueue');
 const mediaInfo = require('../queues/mediaInfoQueue');
 const r2Uploads = require('../queues/r2UploadQueue');
+const libraryEvents = require('./libraryEvents');
 
 /**
  * Deletes a file for good: its R2 object and R2 storyboard images, the local
@@ -21,10 +22,14 @@ const r2Uploads = require('../queues/r2UploadQueue');
  * file stays in the Trash for the next attempt. Otherwise the R2 objects
  * would be left behind with no row pointing at them. An upload still running
  * finds the row gone afterwards and deletes the object it made.
+ *
+ * Sends a `removed`/`delete` library event unless `notify` is false; callers
+ * purging many files pass false and send one event with every id instead
+ * (see notifyDeleted). Returns { id, user_id } when a row was deleted, else null.
  */
-async function purge(file) {
+async function purge(file, { notify = true } = {}) {
   const [rows] = await pool.query(
-    'SELECT id, stored_name, r2_key, storyboard_location, storyboard_prefix, thumb_location, thumb_key FROM files WHERE id = ?',
+    'SELECT id, user_id, stored_name, r2_key, storyboard_location, storyboard_prefix, thumb_location, thumb_key FROM files WHERE id = ?',
     [file.id]
   );
   const row = rows[0];
@@ -55,6 +60,21 @@ async function purge(file) {
   await storage.removeStoryboard(row.id).catch(() => {});
   await storage.removeThumbnail(row.id).catch(() => {});
   await pool.query('DELETE FROM files WHERE id = ?', [row.id]);
+  if (notify) notifyDeleted([row]);
+  return { id: row.id, user_id: row.user_id };
+}
+
+/** One `removed`/`delete` library event per user for purged rows ({ id, user_id }). Never throws. */
+function notifyDeleted(purged) {
+  const byUser = new Map();
+  for (const p of purged) {
+    if (!p) continue;
+    if (!byUser.has(p.user_id)) byUser.set(p.user_id, []);
+    byUser.get(p.user_id).push(p.id);
+  }
+  for (const [userId, ids] of byUser) {
+    libraryEvents.publish({ user_id: userId, type: 'removed', file_ids: ids, reason: 'delete' });
+  }
 }
 
 /**
@@ -81,16 +101,17 @@ async function purgeExpired() {
      WHERE deleted_at IS NOT NULL AND deleted_at < NOW() - INTERVAL ? DAY`,
     [env.trashRetentionDays]
   );
-  let purged = 0;
+  const purged = [];
   for (const file of rows) {
     try {
-      await purge(file);
-      purged += 1;
+      const done = await purge(file, { notify: false });
+      if (done) purged.push(done);
     } catch (err) {
       console.error(`Trash sweep: could not purge file ${file.id}:`, err.message);
     }
   }
-  if (purged > 0) console.log(`Trash sweep: purged ${purged} file(s)`);
+  notifyDeleted(purged);
+  if (purged.length > 0) console.log(`Trash sweep: purged ${purged.length} file(s)`);
 }
 
-module.exports = { purge, purgeExpired, afterRestore };
+module.exports = { purge, purgeExpired, afterRestore, notifyDeleted };

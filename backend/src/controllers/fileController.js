@@ -5,11 +5,13 @@ const { sendInline, sendAttachment } = require('../services/fileSend');
 const { guessMime } = require('../utils/mimeGuess');
 const state = require('./stateController');
 const r2Events = require('../services/r2Events');
+const libraryEvents = require('../services/libraryEvents');
 
 const httpError = (status, message) => Object.assign(new Error(message), { status });
 
 const MAX_DISPLAY_NAME = 200;
 const MAX_BULK_IDS = 500;
+const MAX_LIST_IDS = 200;
 
 // `trashed`: false = only live files (default), true = only trashed, 'any' = both.
 async function findOwned(id, userId, { trashed = false } = {}) {
@@ -48,16 +50,35 @@ exports.findOwned = findOwned;
 exports.PUBLIC_COLUMNS = PUBLIC_COLUMNS;
 exports.toPublic = toPublic;
 
-// GET /api/files[?include=state]
+// `?ids=1,2,3` -> [1, 2, 3] (unique positive integers, at most MAX_LIST_IDS), or null when absent.
+function parseIdsParam(value) {
+  if (value === undefined) return null;
+  if (typeof value !== 'string' || !/^\d+(,\d+)*$/.test(value)) {
+    throw httpError(400, 'ids must be a comma-separated list of positive integers');
+  }
+  const ids = [...new Set(value.split(',').map(Number))];
+  if (ids.some((n) => !Number.isSafeInteger(n) || n <= 0)) {
+    throw httpError(400, 'ids must be a comma-separated list of positive integers');
+  }
+  if (ids.length > MAX_LIST_IDS) throw httpError(400, `At most ${MAX_LIST_IDS} ids at a time`);
+  return ids;
+}
+
+// GET /api/files[?include=state][&ids=1,2,3]
 // With include=state, each file has `state`: its resume point, watched and
 // favourite flags (null when it has never been played or marked).
+// With ids, only those files (the user's own, not trashed) are returned; an id
+// that is missing from the answer is gone. Clients use it after a `library`
+// SSE event (SSE_PLAN.md section 5).
 exports.list = async (req, res) => {
   const includeState = String(req.query.include || '').split(',').includes('state');
+  const ids = parseIdsParam(req.query.ids);
+  const idFilter = ids ? ' AND id IN (?)' : '';
   if (!includeState) {
     const [rows] = await pool.query(
       `SELECT ${PUBLIC_COLUMNS}
-       FROM files WHERE user_id = ? AND deleted_at IS NULL ORDER BY id DESC`,
-      [req.user.id]
+       FROM files WHERE user_id = ? AND deleted_at IS NULL${idFilter} ORDER BY id DESC`,
+      ids ? [req.user.id, ids] : [req.user.id]
     );
     return res.json({ files: rows.map(toPublic) });
   }
@@ -67,8 +88,8 @@ exports.list = async (req, res) => {
   const [rows] = await pool.query(
     `SELECT ${fileCols}, s.file_id AS s_file_id, ${stateCols}
      FROM files f LEFT JOIN file_state s ON s.file_id = f.id
-     WHERE f.user_id = ? AND f.deleted_at IS NULL ORDER BY f.id DESC`,
-    [req.user.id]
+     WHERE f.user_id = ? AND f.deleted_at IS NULL${ids ? ' AND f.id IN (?)' : ''} ORDER BY f.id DESC`,
+    ids ? [req.user.id, ids] : [req.user.id]
   );
   res.json({
     files: rows.map((row) => {
@@ -107,6 +128,7 @@ exports.rename = async (req, res) => {
   }
 
   await pool.query('UPDATE files SET display_name = ? WHERE id = ?', [name, file.id]);
+  libraryEvents.publish({ user_id: req.user.id, type: 'updated', file_ids: [file.id], reason: 'rename' });
   const [rows] = await pool.query(`SELECT ${PUBLIC_COLUMNS} FROM files WHERE id = ?`, [file.id]);
   res.json({ file: { ...toPublic(rows[0]), state: await state.loadState(file.id) } });
 };
@@ -121,6 +143,7 @@ exports.remove = async (req, res) => {
   }
   const file = await findOwned(req.params.id, req.user.id);
   await pool.query('UPDATE files SET deleted_at = NOW() WHERE id = ?', [file.id]);
+  libraryEvents.publish({ user_id: req.user.id, type: 'removed', file_ids: [file.id], reason: 'trash' });
   res.json({ ok: true, permanent: false });
 };
 
@@ -141,6 +164,7 @@ exports.restore = async (req, res) => {
   const file = await findOwned(req.params.id, req.user.id, { trashed: true });
   await pool.query('UPDATE files SET deleted_at = NULL WHERE id = ?', [file.id]);
   await trash.afterRestore([file.id]);
+  libraryEvents.publish({ user_id: req.user.id, type: 'added', file_ids: [file.id], reason: 'restore' });
   const [rows] = await pool.query(`SELECT ${PUBLIC_COLUMNS} FROM files WHERE id = ?`, [file.id]);
   res.json({ file: { ...toPublic(rows[0]), state: await state.loadState(file.id) } });
 };
@@ -151,7 +175,7 @@ exports.emptyTrash = async (req, res) => {
     'SELECT id, stored_name FROM files WHERE user_id = ? AND deleted_at IS NOT NULL',
     [req.user.id]
   );
-  for (const file of rows) await trash.purge(file);
+  await purgeAll(rows);
   res.json({ ok: true, deleted: rows.length });
 };
 
@@ -177,15 +201,28 @@ exports.bulk = async (req, res) => {
   if (affected.length > 0) {
     if (action === 'trash') {
       await pool.query('UPDATE files SET deleted_at = NOW() WHERE id IN (?)', [affected]);
+      libraryEvents.publish({ user_id: req.user.id, type: 'removed', file_ids: affected, reason: 'trash' });
     } else if (action === 'restore') {
       await pool.query('UPDATE files SET deleted_at = NULL WHERE id IN (?)', [affected]);
       await trash.afterRestore(affected);
+      libraryEvents.publish({ user_id: req.user.id, type: 'added', file_ids: affected, reason: 'restore' });
     } else {
-      for (const file of rows) await trash.purge(file);
+      await purgeAll(rows);
     }
   }
   res.json({ ok: true, ids: affected });
 };
+
+// Purges files one by one and sends a single `removed`/`delete` event for the
+// ones that went, even if a later one fails (its error still reaches the client).
+async function purgeAll(files) {
+  const purged = [];
+  try {
+    for (const file of files) purged.push(await trash.purge(file, { notify: false }));
+  } finally {
+    trash.notifyDeleted(purged);
+  }
+}
 
 function isTrue(value) {
   return value === '1' || value === 'true';

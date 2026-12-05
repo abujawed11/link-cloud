@@ -28,6 +28,7 @@ const storage = require('./storageService');
 const storyboards = require('../queues/storyboardQueue');
 const mediaInfo = require('../queues/mediaInfoQueue');
 const r2Uploads = require('../queues/r2UploadQueue');
+const libraryEvents = require('./libraryEvents');
 const { userUsageBytes } = require('./downloadService');
 const { httpError } = require('./ssrfGuard');
 const { guessMime } = require('../utils/mimeGuess');
@@ -164,6 +165,7 @@ async function finish(row) {
   await storyboards.autoEnqueue(fileId, row.mime_type, row.original_name); // seek-bar previews; never throws
   await mediaInfo.autoEnqueue(fileId, row.mime_type, row.original_name); // library thumbnail + media info; never throws
   await r2Uploads.onNewFile(fileId); // after the storyboard, which it waits for; never throws
+  libraryEvents.publish({ user_id: row.user_id, type: 'added', file_ids: [fileId], reason: 'upload' }); // never throws
   const [files] = await pool.query(
     `SELECT id, original_name, size_bytes, mime_type, source_url, created_at,
             storyboard_status, storyboard_progress, storyboard_error

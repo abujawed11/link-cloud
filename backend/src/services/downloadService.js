@@ -611,6 +611,7 @@ async function run(job, reporter = { progress() {} }) {
       bytes_downloaded: received,
       bytes_total: total ?? received,
       file_id: result.insertId,
+      kind: 'download', // the API's library event uses it as the reason
     };
     await updateJob(job.id, {
       status: 'done',

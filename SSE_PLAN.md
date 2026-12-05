@@ -1,6 +1,9 @@
 # Live Library Updates (SSE) – Implementation Plan
 
-Status: **plan only, not built yet.**
+Status: **step 1 (server) built**; steps 2–6 not started.
+
+### Progress log
+- **2026-12-05, step 1 (server) done.** New `services/libraryEvents.js`. Publishing from `queueBridge` (download/HLS `done`; the worker's done snapshots now carry `kind`), `uploadService.finish`, `fileController` (rename, trash, restore, bulk trash/restore) and `trashService.purge`. Bulk deletes (Empty Trash, bulk delete, the 30-day sweep) send **one** event with all ids, through `trashService.notifyDeleted`. `event: hello` and `event: library` added to the all-jobs stream. `GET /api/files?ids=` works with and without `include=state` (400 for bad input or more than 200 ids). Checked with a fake-database test only; the end-to-end check comes with step 2.
 
 ## 1. Goal
 
