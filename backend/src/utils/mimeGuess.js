@@ -56,4 +56,14 @@ function guessMime(contentType, filename) {
   return BY_EXT[ext] || normalized || null;
 }
 
-module.exports = { guessMime, GENERIC_TYPES, BY_EXT };
+// Is this stored file a video (and so gets a storyboard)?
+function isVideoFile(contentType, filename) {
+  return /^video\//.test(guessMime(contentType, filename) || '');
+}
+
+// Is this stored file a video or audio file (and so gets media info)?
+function isMediaFile(contentType, filename) {
+  return /^(video|audio)\//.test(guessMime(contentType, filename) || '');
+}
+
+module.exports = { guessMime, isVideoFile, isMediaFile, GENERIC_TYPES, BY_EXT };

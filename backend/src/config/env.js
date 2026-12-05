@@ -31,6 +31,11 @@ module.exports = {
   jwtSecret: process.env.JWT_SECRET || '',
   allowRegistration: process.env.ALLOW_REGISTRATION === 'true',
   storageDir: process.env.STORAGE_DIR || './storage',
+  // Days a file stays in the Trash before it is deleted for good.
+  trashRetentionDays: num(process.env.TRASH_RETENTION_DAYS, 30) || 30,
+  // Base for share-link URLs, e.g. https://link-cloud.example.com. Empty =
+  // taken from the request (correct behind nginx with trust proxy).
+  publicBaseUrl: process.env.PUBLIC_BASE_URL || '',
 
   redis: {
     host: process.env.REDIS_HOST || '127.0.0.1',
@@ -72,6 +77,58 @@ module.exports = {
     // A paused download's partial file (and the quota it ties up) is dropped
     // if nobody resumes or cancels it within this long.
     pausedExpiryMs: num(process.env.PAUSED_EXPIRY_MS, 0) || 24 * 60 * 60 * 1000,
+  },
+
+  // Uploads from the user's device, sent in pieces (see services/uploadService.js).
+  uploads: {
+    // Largest piece accepted (and what the web app sends). Must stay below
+    // nginx's client_max_body_size (50M in deploy/nginx-link-cloud.conf) and
+    // Cloudflare's 100 MB request limit if the site is proxied through it.
+    chunkBytes: Math.min(num(process.env.UPLOAD_CHUNK_MB, 8) || 8, 64) * MB,
+    // An unfinished upload nobody touches for this long is deleted (and its
+    // reserved quota freed).
+    expiryMs: num(process.env.UPLOAD_EXPIRY_MS, 0) || 24 * 60 * 60 * 1000,
+  },
+
+  // Plain file downloads: when the server honours Range and says the size, a
+  // file of 8 MB or more is fetched as pieces over several connections at
+  // once (see services/pieceDownload.js). 1 = always a single connection.
+  download: {
+    connections: Math.max(1, Math.min(num(process.env.DOWNLOAD_CONNECTIONS, 8) || 1, 16)),
+    pieceAttempts: num(process.env.DOWNLOAD_PIECE_ATTEMPTS, 3) || 3,
+  },
+
+  // HLS streams (sent from AJBrowser): pieces are fetched in parallel, then
+  // FFmpeg turns the joined result into an .mp4 (and merges a separate sound
+  // track). FFmpeg only ever reads local files - it never touches the network.
+  hls: {
+    ffmpegPath: process.env.FFMPEG_PATH || 'ffmpeg',
+    segmentConcurrency: Math.min(num(process.env.HLS_SEGMENT_CONCURRENCY, 4) || 4, 16),
+    segmentAttempts: num(process.env.HLS_SEGMENT_ATTEMPTS, 3) || 3,
+  },
+
+  // Seek-bar preview thumbnails, made by the worker with FFmpeg (it uses
+  // hls.ffmpegPath above) - see services/storyboardService.js.
+  storyboards: {
+    ffprobePath: process.env.FFPROBE_PATH || 'ffprobe',
+  },
+
+  // Cloudflare R2 (see R2_PLAN.md and services/r2Service.js). `enabled` only
+  // controls whether NEW files are uploaded; a row already at
+  // storage_location='r2' is always served from R2, so the keys stay needed.
+  r2: {
+    enabled: process.env.R2_ENABLED === 'true',
+    accountId: process.env.R2_ACCOUNT_ID || '',
+    accessKeyId: process.env.R2_ACCESS_KEY_ID || '',
+    secretAccessKey: process.env.R2_SECRET_ACCESS_KEY || '',
+    bucket: process.env.R2_BUCKET || 'link-cloud',
+    // 'redirect': 302 to a signed R2 URL. 'proxy': the API streams from R2.
+    serveMode: process.env.R2_SERVE_MODE === 'proxy' ? 'proxy' : 'redirect',
+    // SigV4 allows at most 7 days.
+    signedUrlTtlSec: Math.min(num(process.env.R2_SIGNED_URL_TTL_SEC, 21600) || 21600, 7 * 24 * 3600),
+    uploadConcurrency: Math.max(1, Math.min(num(process.env.R2_UPLOAD_CONCURRENCY, 2) || 2, 8)),
+    // S3 multipart parts must be at least 5 MB.
+    partSizeBytes: Math.max(5, Math.min(num(process.env.R2_PART_SIZE_MB, 16) || 16, 512)) * MB,
   },
 
   // Allow downloads from private/loopback addresses (development only).

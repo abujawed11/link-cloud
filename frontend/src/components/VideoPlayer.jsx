@@ -1,8 +1,12 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
+import { getStoryboard, storyboardSheetUrl } from '../api/client'
 
 const RATES = [0.5, 0.75, 1, 1.25, 1.5, 2]
 const SKIP_SECONDS = 10
 const HIDE_DELAY_MS = 2800
+// At most one automatic reload of the stream per this long, so a file that
+// genuinely can't play shows its error instead of reloading forever.
+const RETRY_GAP_MS = 20000
 
 function formatTime(sec) {
   if (!Number.isFinite(sec) || sec < 0) return '0:00'
@@ -97,12 +101,53 @@ function Icon({ name }) {
   }
 }
 
-export default function VideoPlayer({ src, poster, autoPlay = true }) {
+// Seek-bar preview frames ("storyboard"), see
+// link-cloud-windows/docs/seek-preview-thumbnails.md. Loads the manifest once
+// the server says it is ready (also mid-playback) and warms the browser cache
+// with the sprite sheets.
+function useStoryboard(fileId, status) {
+  const [manifest, setManifest] = useState(null)
+  const ready = status === 'ready'
+  useEffect(() => {
+    setManifest(null)
+    if (!fileId || !ready) return undefined
+    let cancelled = false
+    getStoryboard(fileId)
+      .then((m) => {
+        if (cancelled || !m || !m.count || !m.sheets) return
+        setManifest(m)
+        for (let i = 0; i < m.sheets; i++) new Image().src = storyboardSheetUrl(fileId, i)
+      })
+      .catch(() => {})
+    return () => {
+      cancelled = true
+    }
+  }, [fileId, ready])
+  return manifest
+}
+
+// The tile for a time: which sheet, and the background offset inside it.
+function tileAt(m, seconds) {
+  const index = Math.min(Math.max(Math.floor(seconds / m.intervalSec), 0), m.count - 1)
+  const perSheet = m.columns * m.rows
+  const cell = index % perSheet
+  return {
+    sheet: Math.floor(index / perSheet),
+    x: (cell % m.columns) * m.tileWidth,
+    y: Math.floor(cell / m.columns) * m.tileHeight,
+  }
+}
+
+export default function VideoPlayer({ src, poster, autoPlay = true, fileId, storyboardStatus, storyboardProgress }) {
   const videoRef = useRef(null)
   const containerRef = useRef(null)
   const hideTimer = useRef(null)
   const scrubbingRef = useRef(false)
   const playingRef = useRef(false)
+  // Recovery from a lost stream (e.g. an R2 signed link that expired while
+  // paused): where to pick up after reloading /stream, and when we last tried.
+  const resumeRef = useRef(null)
+  const lastRetryRef = useRef(0)
 
   const [playing, setPlaying] = useState(false)
   const [ended, setEnded] = useState(false)
@@ -202,8 +247,26 @@ export default function VideoPlayer({ src, poster, autoPlay = true }) {
       }
     }
     const onError = () => {
+      // Network/source errors: reload /stream once (it hands out a fresh link)
+      // and seek back. Decode errors (3) mean the format itself won't play.
+      const code = v.error?.code
+      const now = Date.now()
+      if (code !== 3 && now - lastRetryRef.current > RETRY_GAP_MS) {
+        lastRetryRef.current = now
+        resumeRef.current = { time: v.currentTime || resumeRef.current?.time || 0, play: playingRef.current }
+        setLoading(true)
+        v.load()
+        return
+      }
       setLoading(false)
       setErrorMsg("Can't play this file in the browser. Try Download instead.")
+    }
+    const onResume = () => {
+      const resume = resumeRef.current
+      if (!resume) return
+      resumeRef.current = null
+      if (resume.time) v.currentTime = resume.time
+      if (resume.play) v.play().catch(() => {})
     }
     const onVolumeChange = () => {
       setVolume(v.volume)
@@ -221,6 +284,7 @@ export default function VideoPlayer({ src, poster, autoPlay = true }) {
     v.addEventListener('canplay', onCanPlay)
     v.addEventListener('progress', onProgress)
     v.addEventListener('error', onError)
+    v.addEventListener('loadedmetadata', onResume)
     v.addEventListener('volumechange', onVolumeChange)
 
     return () => {
@@ -235,6 +299,7 @@ export default function VideoPlayer({ src, poster, autoPlay = true }) {
       v.removeEventListener('canplay', onCanPlay)
       v.removeEventListener('progress', onProgress)
       v.removeEventListener('error', onError)
+      v.removeEventListener('loadedmetadata', onResume)
       v.removeEventListener('volumechange', onVolumeChange)
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -332,6 +397,16 @@ export default function VideoPlayer({ src, poster, autoPlay = true }) {
     [togglePlay, skip, changeVolume, volume, toggleMute, toggleFullscreen, wake]
   )
 
+  const storyboard = useStoryboard(fileId, storyboardStatus)
+  const [hover, setHover] = useState(null) // { x, width, time } over the seek bar
+
+  function onSeekHover(e) {
+    if (!duration) return
+    const rect = e.currentTarget.getBoundingClientRect()
+    const x = Math.min(Math.max(e.clientX - rect.left, 0), rect.width)
+    setHover({ x, width: rect.width, time: (x / rect.width) * duration })
+  }
+
   const progressPct = duration ? (currentTime / duration) * 100 : 0
   const bufferedPct = duration ? (buffered / duration) * 100 : 0
 
@@ -379,7 +454,9 @@ export default function VideoPlayer({ src, poster, autoPlay = true }) {
 
       {!errorMsg && (
         <div className="vp-bar">
-          <div className="vp-seek">
+          <div className="vp-seek" onMouseMove={onSeekHover} onMouseLeave={() => setHover(null)}>
+            {hover && <SeekTip hover={hover} fileId={fileId} storyboard={storyboard}
+              status={storyboardStatus} progress={storyboardProgress} />}
             <div className="vp-seek-track">
               <div className="vp-seek-buffered" style={{ width: `${bufferedPct}%` }} />
               <div className="vp-seek-played" style={{ width: `${progressPct}%` }} />
@@ -476,6 +553,33 @@ export default function VideoPlayer({ src, poster, autoPlay = true }) {
           </div>
         </div>
       )}
+    </div>
+  )
+}
+
+// Hover card above the seek bar: the preview frame (when the video has a
+// storyboard), the time, and "Previews 42%" while one is being made.
+function SeekTip({ hover, fileId, storyboard, status, progress }) {
+  const tile = storyboard ? tileAt(storyboard, hover.time) : null
+  const statusText =
+    status === 'processing' ? `Previews ${progress || 0}%` : status === 'queued' ? 'Previews queued' : null
+  const half = tile ? storyboard.tileWidth / 2 + 4 : 32
+  const left = Math.min(Math.max(hover.x, half), Math.max(hover.width - half, half))
+  return (
+    <div className="vp-seek-tip" style={{ left }}>
+      {tile && (
+        <div
+          className="vp-seek-frame"
+          style={{
+            width: storyboard.tileWidth,
+            height: storyboard.tileHeight,
+            backgroundImage: `url(${storyboardSheetUrl(fileId, tile.sheet)})`,
+            backgroundPosition: `-${tile.x}px -${tile.y}px`,
+          }}
+        />
+      )}
+      <span className="vp-seek-time">{formatTime(hover.time)}</span>
+      {statusText && <span className="vp-seek-sbstatus">{statusText}</span>}
     </div>
   )
 }

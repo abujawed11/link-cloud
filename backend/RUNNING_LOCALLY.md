@@ -82,6 +82,22 @@ npm run dev
 Open the URL Vite prints (e.g. `http://localhost:5173`). It proxies `/api/*` requests to the
 backend on port 4000.
 
+## Cloudflare R2 (optional)
+
+R2 is off by default (`R2_ENABLED=false`): files stay in `backend/storage/` exactly as before, and the web app shows no R2 controls.
+
+To try it locally, use a **separate test bucket** (never the production one: the local database doesn't know about the server's objects, and the reverse), then set in `backend/.env`:
+
+```
+R2_ACCOUNT_ID=...
+R2_ACCESS_KEY_ID=...
+R2_SECRET_ACCESS_KEY=...
+R2_BUCKET=link-cloud-dev
+R2_ENABLED=true
+```
+
+and recreate the containers. The API and worker logs should say `R2 bucket "link-cloud-dev" reachable`. With only the keys set and `R2_ENABLED=false`, new files stay local, but you can still move files by hand (the **Storage ▾** menu, or `npm run r2:migrate`). Bucket setup and every option: `DEPLOY.md` §8. Short signed-link expiry for testing the player's recovery: `R2_SIGNED_URL_TTL_SEC=60`.
+
 ## Troubleshooting
 
 - **`ECONNREFUSED 127.0.0.1:6379`** — Redis container isn't reachable; run

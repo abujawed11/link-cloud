@@ -29,12 +29,53 @@ const jobLimiter = rateLimit({
   message: message('Too many downloads started. Wait a few minutes.'),
 });
 
-// Broad backstop for everything else.
+// "Generate storyboard" / "Generate all missing": each queues FFmpeg work.
+const storyboardLimiter = rateLimit({
+  ...base,
+  windowMs: 10 * 60 * 1000,
+  limit: 60,
+  keyGenerator: (req) => (req.user ? `u${req.user.id}` : ipKeyGenerator(req.ip)),
+  message: message('Too many storyboard requests. Wait a few minutes.'),
+});
+
+// "Regenerate thumbnail": each queues an FFmpeg run.
+const mediaInfoLimiter = rateLimit({
+  ...base,
+  windowMs: 10 * 60 * 1000,
+  limit: 60,
+  keyGenerator: (req) => (req.user ? `u${req.user.id}` : ipKeyGenerator(req.ip)),
+  message: message('Too many thumbnail requests. Wait a few minutes.'),
+});
+
+// Move/Copy to R2 and "Delete local copy": each queues an upload or checks R2.
+const r2Limiter = rateLimit({
+  ...base,
+  windowMs: 10 * 60 * 1000,
+  limit: 120,
+  keyGenerator: (req) => (req.user ? `u${req.user.id}` : ipKeyGenerator(req.ip)),
+  message: message('Too many cloud storage requests. Wait a few minutes.'),
+});
+
+// Broad backstop for everything else. Upload pieces are exempt: a fast upload
+// sends many 8 MB pieces a minute, and each one is authenticated anyway.
+const UPLOAD_PIECE = /^\/api\/uploads\/[a-f0-9]{32}\/chunk(\?|$)/;
 const apiLimiter = rateLimit({
   ...base,
+  skip: (req) => base.skip() || (req.method === 'PUT' && UPLOAD_PIECE.test(req.originalUrl)),
   windowMs: 60 * 1000,
   limit: 300,
   message: message('Too many requests.'),
 });
 
-module.exports = { authLimiter, jobLimiter, apiLimiter };
+// Public share links. Tokens are 256-bit, so guessing is hopeless anyway;
+// this only slows down anyone hammering bad links. Successful requests
+// (including a player's many Range requests) don't count.
+const shareLimiter = rateLimit({
+  ...base,
+  windowMs: 15 * 60 * 1000,
+  limit: 30,
+  skipSuccessfulRequests: true,
+  message: message('Too many invalid links. Try again later.'),
+});
+
+module.exports = { authLimiter, jobLimiter, apiLimiter, shareLimiter, storyboardLimiter, r2Limiter, mediaInfoLimiter };
