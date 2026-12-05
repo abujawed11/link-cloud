@@ -326,3 +326,62 @@ If you ever add a Content-Security-Policy to nginx, `media-src` must allow
 Set `R2_ENABLED=false` and recreate. New files then stay on the server disk.
 Files already on R2 **still play from R2**, so leave the keys and the bucket in
 place. There is no "move back from R2" command.
+
+---
+
+## 9. Live updates (SSE)
+
+The web app and the Windows player keep one open connection to
+`GET /api/jobs/events`. The server pushes download progress, seek-preview
+status, R2 status and **`library`** events (a file was added, renamed, trashed,
+restored or deleted) through it. That is why new files show up without a
+Refresh click. Design: `SSE_PLAN.md`.
+
+- **Nothing to deploy separately:** it lives in the `api` container. The
+  worker's events reach it through Redis, so Redis must be running.
+- **nginx must not buffer `/api/`.** The `/api/` block needs
+  `proxy_buffering off;` and `proxy_read_timeout 1h;`. Keep them if you edit
+  the config (§7). The API also sends `X-Accel-Buffering: no`.
+- **If the stream drops, nothing breaks.** The apps reconnect by themselves
+  (the web app after 3 s; the Windows player after 3 s, doubling up to 60 s)
+  and reload the file list once to catch up. The Refresh button always works.
+
+### 9.1 Check it's working
+
+Open the stream with your login cookie. Copy the `token` cookie from the
+browser's dev tools (Application → Cookies):
+
+```bash
+# Straight to the API, skipping nginx:
+curl -N -H 'Cookie: token=PASTE_TOKEN' http://127.0.0.1:9090/api/jobs/events
+
+# Through nginx and Cloudflare, as the apps see it:
+curl -N -H 'Cookie: token=PASTE_TOKEN' https://link-cloud.abuwebdev.in/api/jobs/events
+```
+
+You should see this straight away, then `: ping` every 25 s:
+```
+retry: 3000
+
+event: hello
+data: {"server_time":"…"}
+```
+Rename a file in the web app and a line like this appears at once:
+```
+event: library
+data: {"type":"updated","file_ids":[42],"reason":"rename","user_id":3}
+```
+
+### 9.2 If live updates stop
+
+| What you see | Likely cause | What to do |
+|---|---|---|
+| The first `curl` works, the second shows nothing for a long time, then everything at once | nginx or Cloudflare is buffering | Check `proxy_buffering off` in the `/api/` block, `sudo nginx -t`, reload (§7) |
+| The connection drops every ~60 s | `proxy_read_timeout` too short | Set `proxy_read_timeout 1h;` in the `/api/` block |
+| `curl` returns `401` | Token expired or wrong | Log in again and copy a fresh `token` |
+| Uploads and renames show up live, but finished downloads or seek previews don't | The worker's events aren't reaching the API (Redis) | `docker compose ps` (Redis running?), `docker compose restart api` |
+| The Windows player never updates by itself | Its connection is failing | Read `%AppData%\LinkCloudPlayer\live.log` on that PC: it logs `connected`, `disconnected (reason)`, `session renewed` and `stopped` |
+
+While the stream is down, the Windows player checks seek-preview status every
+3 s instead (every 30 s while it's connected), so previews still finish
+showing.
