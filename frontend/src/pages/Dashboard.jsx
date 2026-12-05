@@ -122,7 +122,24 @@ export default function Dashboard({ user, onLogout, onUnauthorized }) {
     )
   }, [])
 
-  useJobStream(applyProgress, applyStoryboard, applyR2, applyMediaInfo)
+  // The file list changed somewhere (another browser, the Windows app, a
+  // finished download/upload): reload it. Events that come close together
+  // (a bulk action, Empty Trash) share one reload. The list is small and
+  // re-rendered anyway, so a full reload is simpler than patching it.
+  const libraryTimer = useRef(null)
+  const applyLibrary = useCallback(() => {
+    clearTimeout(libraryTimer.current)
+    libraryTimer.current = setTimeout(loadFiles, 500)
+  }, [loadFiles])
+  useEffect(() => () => clearTimeout(libraryTimer.current), [])
+
+  // The stream was down for a while and events may have been lost: catch up once.
+  const onReconnect = useCallback(() => {
+    loadJobs()
+    loadFiles()
+  }, [loadJobs, loadFiles])
+
+  useJobStream(applyProgress, applyStoryboard, applyR2, applyMediaInfo, applyLibrary, onReconnect)
 
   // Fallback for a dropped stream: while any file waits for or is uploading
   // to R2, refresh the list now and then so its badge can't get stuck.
