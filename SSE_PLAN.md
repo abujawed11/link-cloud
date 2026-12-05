@@ -191,3 +191,41 @@ Size: server ~80 lines, web ~20, Windows ~250–300.
 | Toast in the Windows player | ✅ Yes for new files from downloads, HLS and uploads; none for trash/restore/rename/delete |
 | Storyboard polling → events | ✅ **In scope now** (changed from "later"): built as part of the Windows step, not optional. Polling stays only as the fallback while the stream is down |
 | Watch progress over SSE | ✅ Not now (section 12) |
+
+
+
+#----------------------------------------
+
+I checked the code in both repos, and steps 1–3 are built as the plan says. Steps 4–6 haven't been started. That makes the coding about 85% done, but only about 50–60% of the whole plan, because none of the end-to-end testing has happened yet.
+
+┌─────────────────┬───────────┬────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┐
+│      Step       │  Status   │                                                                             Where I saw it in the code                                                                             │
+├─────────────────┼───────────┼────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┤
+│                 │           │ libraryEvents.js exists, and all five places that change the library send an event: queueBridge (downloads and HLS streams, now labelled kind: 'download' or 'hls'),               │
+│ 1. Server       │ ✅ Done   │ uploadService.finish, fileController (rename, trash, restore, bulk actions) and trashService.notifyDeleted. The live stream sends hello and library events. GET /api/files?ids=    │
+│                 │           │ checks its input and allows at most 200 ids.                                                                                                                                       │
+├─────────────────┼───────────┼────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┤
+│ 2. Web          │ ✅ Done   │ useJobStream has the onLibrary and onReconnect handlers. Dashboard.jsx reloads 500 ms after the last library event and catches up when the stream reconnects.                      │
+├─────────────────┼───────────┼────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┤
+│ 3. Windows      │ ✅ Done   │ LibraryEvent.cs and LiveEvents.cs exist. ApiClient can open the event stream and fetch files by id. LibraryStore applies changes in place and does a full catch-up after a gap.    │
+│ library         │           │ MainWindow starts and stops the live connection and catches up when the window comes back after more than 30 s offline. LibraryView shows the "Added" toast.                       │
+├─────────────────┼───────────┼────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┤
+│ 4. Seek         │ ❌ Not    │                                                                                                                                                                                    │
+│ previews by     │ started   │ LiveEvents raises StoryboardChanged, but nothing listens for it. StoryboardService.cs still only checks every 3 s and doesn't know whether the live connection is up.              │
+│ event           │           │                                                                                                                                                                                    │
+├─────────────────┼───────────┼────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┤
+│ 5. Docs         │ ❌ Not    │ DEPLOY.md has no "Live updates" note.                                                                                                                                              │
+│                 │ started   │                                                                                                                                                                                    │
+├─────────────────┼───────────┼────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┤
+│ 6. Testing      │ ❌ Not    │ All 17 items in the section 11 checklist are unticked. Steps 1 and 3 were only tried against a fake database and a fake server, and step 2's end-to-end check needs Redis running. │
+│                 │ started   │                                                                                                                                                                                    │
+└─────────────────┴───────────┴────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┘
+
+What's left:
+1. Step 4: subscribe StoryboardService to LiveEvents.StoryboardChanged, apply those updates directly, and pause the 3 s checks while the connection is up (they resume when it drops).
+2. Step 5: a short note in DEPLOY.md.
+3. Step 6: run the checklist against the real server, with Redis, and through nginx/Cloudflare in production.
+
+Step 4 is the only coding left, and it's small.
+
+Brewed for 47s · done 10:24 AM
