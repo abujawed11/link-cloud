@@ -110,7 +110,7 @@ Apply changes **in place**, without a full reload, so scrolling, selection and o
 - `MainWindow.xaml.cs`: create `LiveEvents` in `ShowLibrary`; start it once the first library load has finished; dispose it on `LoggedOut` and `Closed` (next to `_storyboards`).
 - `LibraryView`: on `added` with reason `download`/`hls`/`upload`, show a toast "Added: *name*" (one toast per batch: "3 files added"). No toast for `restore`/`rename`/`trash`/`delete` (usually the user's own action). The selection is kept; a removed file just leaves it.
 - **Catch-up after a gap:** on every `Connected` after the first (a reconnect), run one full `RefreshAsync` in the background, because events sent while disconnected are lost. Also when the window is activated after the stream has been down for more than 30 s.
-- `StoryboardService`: while `LiveEvents` is connected, apply `storyboard` events directly and pause the 3 s polling; polling resumes when the stream drops. (Optional; can come after the library part, section 10 step 4.)
+- `StoryboardService`: while `LiveEvents` is connected, apply `storyboard` events directly and pause the 3 s polling; polling resumes when the stream drops. (In scope now, section 10 step 4; see section 13.)
 
 ### 6.5 Models
 - `Models/LibraryEvent.cs`: `Type`, `FileIds`, `Reason` (JSON names `type`, `file_ids`, `reason`).
@@ -145,7 +145,7 @@ Apply changes **in place**, without a full reload, so scrolling, selection and o
 1. **Server:** `libraryEvents.js`, publishing from the five places in section 5, the `library` and `hello` events on the stream, `GET /api/files?ids=`.
 2. **Web:** `useJobStream` + Dashboard reload (small; also proves the server side end to end).
 3. **Windows:** `ApiClient` (second `HttpClient`, `OpenEventStreamAsync`, `GetFilesAsync(ids)`), `LiveEvents.cs`, `LibraryStore.UpsertAsync/Remove`, wiring in `MainWindow`, toast, catch-up refresh.
-4. **Windows (optional):** storyboard events replace polling while connected.
+4. **Windows:** storyboard events replace polling while connected (polling stays as the fallback when the stream is down).
 5. Docs: a short "Live updates" note in `DEPLOY.md` (what to check if updates stop) and this file's progress log.
 6. Testing (section 11).
 
@@ -168,6 +168,8 @@ Size: server ~80 lines, web ~20, Windows ~250–300.
 - [ ] Web app open in two tabs → both update
 - [ ] Windows player against a server without this feature → no errors, Refresh still works
 - [ ] Production through nginx/Cloudflare: events arrive immediately (not buffered)
+- [ ] Seek previews building while the stream is connected → status updates arrive by event, no 3 s polling requests in the log
+- [ ] Stop the API container while a seek preview is building → polling takes over; on reconnect, events take over again
 
 ## 12. Later (not in this plan)
 
@@ -175,12 +177,12 @@ Size: server ~80 lines, web ~20, Windows ~250–300.
 - `r2` events in the Windows player, for the R2 phase 2 UI (`R2_PLAN.md` §14.2); this plan's `LiveEvents` already receives them.
 - Download progress in the Windows player (it has no download-jobs view today).
 
-## 13. Decisions to confirm
+## 13. Decisions (confirmed)
 
-| Topic | Proposal |
+| Topic | Decision |
 |---|---|
-| Event name | One `library` event with `type` (`added`/`updated`/`removed`), rather than several event names |
-| Windows update style | In place (`UpsertAsync`/`Remove`), not a full reload per event, so the selection and scroll position stay |
-| Toast in the Windows player | Yes for new files from downloads, HLS and uploads; none for trash/restore/rename/delete |
-| Storyboard polling → events | Yes, but after the library part (step 4), keeping polling as the fallback |
-| Watch progress over SSE | Not now (section 12) |
+| Event name | ✅ One `library` event with `type` (`added`/`updated`/`removed`), rather than several event names |
+| Windows update style | ✅ In place (`UpsertAsync`/`Remove`), not a full reload per event, so the selection and scroll position stay |
+| Toast in the Windows player | ✅ Yes for new files from downloads, HLS and uploads; none for trash/restore/rename/delete |
+| Storyboard polling → events | ✅ **In scope now** (changed from "later"): built as part of the Windows step, not optional. Polling stays only as the fallback while the stream is down |
+| Watch progress over SSE | ✅ Not now (section 12) |
