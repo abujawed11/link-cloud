@@ -281,6 +281,8 @@ exports.usage = async (req, res) => {
   });
 };
 
+const HEARTBEAT_MS = 25000;
+
 // Server-Sent Events: live progress. Without `:id` it streams every job of the
 // signed-in user, which is what the dashboard subscribes to.
 function stream(req, res, jobId) {
@@ -294,7 +296,13 @@ function stream(req, res, jobId) {
   res.write('retry: 3000\n\n');
   // The all-jobs stream says hello first: clients treat it as "the stream is
   // live" and, after a reconnect, reload once to catch what they missed.
-  if (!jobId) res.write(`event: hello\ndata: ${JSON.stringify({ server_time: new Date().toISOString() })}\n\n`);
+  // ping_ms tells them this server sends a visible `ping` event that often, so
+  // they can spot a stream that looks open but is dead (LIVE_PROGRESS_PLAN.md A1).
+  if (!jobId) {
+    res.write(
+      `event: hello\ndata: ${JSON.stringify({ server_time: new Date().toISOString(), ping_ms: HEARTBEAT_MS })}\n\n`
+    );
+  }
 
   const send = (snapshot) => {
     if (jobId && Number(snapshot.id) !== Number(jobId)) return;
@@ -339,7 +347,10 @@ data: ${JSON.stringify(snap)}
     : libraryEvents.subscribe(req.user.id, (event) => {
         res.write(`event: library\ndata: ${JSON.stringify(event)}\n\n`);
       });
-  const heartbeat = setInterval(() => res.write(': ping\n\n'), 25000);
+  // A named event, not a comment line: browsers drop comments before page code
+  // sees them. The Windows player ignores unknown event names and any line
+  // resets its watchdog, so this is safe for older installed versions too.
+  const heartbeat = setInterval(() => res.write('event: ping\ndata: {}\n\n'), HEARTBEAT_MS);
 
   const close = () => {
     clearInterval(heartbeat);

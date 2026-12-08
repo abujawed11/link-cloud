@@ -1,6 +1,6 @@
 # Live Progress Plan: smoother R2 upload progress + polling only as a fallback
 
-Status: **plan only, nothing built yet.**
+Status: **A1–A3, B0–B3 built (not yet deployed or tested). B0 result: the SDK reports once per finished part on Node (lib-storage 3.1184.0), so B1 + B2 apply; B4 only if testing still looks jumpy. Part C not started.**
 Repos: `D:\react\link-cloud` (server + web) and `D:\react\link-cloud-windows\LinkCloudPlayer` (Windows player).
 Related: `SSE_PLAN.md` (steps 1–3 built, step 4 = Windows storyboard events), `R2_PLAN.md`.
 
@@ -171,15 +171,26 @@ Not required for A or B. Listed because it's the same "poll only while the strea
 
 ## 7. Build order
 
-1. **B0** check the SDK's progress behaviour on the server.
-2. **A1** server heartbeat + `ping_ms` (server, about 3 lines).
-3. **A2 + A3** web stream state, watchdog, polling only while down (web, about 50 lines).
-4. **B1 + B2** worker decimals/speed + `r2Events` snapshot (server, about 30 lines).
-5. **B3** web display (about 15 lines).
-6. Test (section 8).
-7. Optional: **B4**, only if needed. **C1/C2** in the Windows repo.
+1. ✅ **B0** check the SDK's progress behaviour on the server.
+2. ✅ **A1** server heartbeat + `ping_ms` (server, about 3 lines).
+3. ✅ **A2 + A3** web stream state, watchdog, polling only while down (web, about 50 lines).
+4. ✅ **B1 + B2** worker decimals/speed + `r2Events` snapshot (server, about 30 lines).
+5. ✅ **B3** web display (about 15 lines).
+6. ⬜ Deploy, then test (section 8).
+7. ⬜ Optional: **B4**, only if needed. **C1/C2** in the Windows repo.
 
 Deploy order: server first (A1, B1, B2). The current web build and the Windows player keep working against it. Then the web build.
+
+### 7.1 What was built (2026-12-08)
+
+- **B0:** server and local checkout both have `@aws-sdk/lib-storage@3.1184.0`. In its source, progress during a part comes only from `xhr.upload.progress` events, which only the browser's request handler sends. On Node, `httpUploadProgress` fires **once per finished part**. No live upload test was needed. B1 + B2 apply; B4 stays optional.
+- **A1** (`backend/src/controllers/jobController.js`): `HEARTBEAT_MS = 25000`; `event: ping` replaces the `: ping` comment; `hello` carries `ping_ms`.
+- **A2** (`frontend/src/hooks/useJobStream.js`): new 7th argument `onStatus(live)`. `live` is true after `hello` **only if it has `ping_ms`** (an older server reports false, so the page keeps polling). Any event resets a watchdog of 3 × `ping_ms`; when it fires, the stream is closed and reopened. Differs from the plan: when the browser gives up (`readyState === CLOSED`, e.g. an HTTP error), the hook opens a new stream itself, with backoff from 3 s to 30 s that resets on `hello`. While `CONNECTING`, the browser's own retry is left alone.
+- **A3** (`frontend/src/pages/Dashboard.jsx`): `streamUp` state, set by `onStatus`. The 8 s `loadJobs` and 16 s R2 polls run only while `!streamUp`. The load on mount is now its own effect. The top-of-file comment is updated.
+- **B1** (`backend/src/workers/r2UploadWorker.js`): `EVENT_INTERVAL_MS = 500`, `SPEED_WINDOW_MS = 5000`. One decimal, capped at 99.9, plus `bytes_uploaded`, `bytes_total` and `speed_bps`. The speed is sampled on every SDK callback, even ones the throttle skips. `push(status, progress, error, extra = {})`.
+- **B2** (`backend/src/services/r2Events.js`): `live` holds the snapshot; `withLive` adds `r2_speed_bps` while uploading.
+- **B3** (`frontend/src/components/FileList.jsx`, `Dashboard.jsx`): the badge shows `42.7% · 35.2 MB/s` using the shared `formatSpeed` from `utils/format.js`; `applyR2` copies `speed_bps`. No CSS change: `.sb-progress > div` already has `transition: width 0.4s ease` (`App.css`). No ETA (optional, skipped).
+- Checked: `node --check` on the three backend files, and `npm run build` for the frontend. Not yet deployed or tested against a real server.
 
 ---
 

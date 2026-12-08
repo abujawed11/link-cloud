@@ -8,8 +8,9 @@ import UsageBar from '../components/UsageBar'
 import StoragePanel from '../components/StoragePanel'
 import useJobStream from '../hooks/useJobStream'
 
-// SSE carries live progress; polling is the fallback and also catches rows that
-// changed while the stream was down.
+// SSE carries live progress. Polling runs only while the stream is down (or the
+// server is too old to send visible pings); after a reconnect the page reloads
+// once to catch rows that changed meanwhile. See LIVE_PROGRESS_PLAN.md part A.
 const POLL_MS = 8000
 
 export default function Dashboard({ user, onLogout, onUnauthorized }) {
@@ -17,6 +18,8 @@ export default function Dashboard({ user, onLogout, onUnauthorized }) {
   const [files, setFiles] = useState([])
   const [usage, setUsage] = useState(null)
   const [r2Summary, setR2Summary] = useState(null)
+  // False until the first `hello` from a server that sends visible pings.
+  const [streamUp, setStreamUp] = useState(false)
   const doneCount = useRef(0)
 
   // Local vs R2 totals. A server without R2 support (404) just shows no panel.
@@ -95,9 +98,21 @@ export default function Dashboard({ user, onLogout, onUnauthorized }) {
         current.map((f) => {
           if (Number(f.id) !== Number(snap.file_id)) return f
           if (snap.status === 'uploading') {
-            return { ...f, storage_location: 'uploading', r2_progress: snap.progress ?? 0, r2_error: snap.error ?? null }
+            return {
+              ...f,
+              storage_location: 'uploading',
+              r2_progress: snap.progress ?? 0,
+              r2_speed_bps: snap.speed_bps ?? 0,
+              r2_error: snap.error ?? null,
+            }
           }
-          return { ...f, storage_location: snap.status, r2_progress: undefined, r2_error: snap.error ?? null }
+          return {
+            ...f,
+            storage_location: snap.status,
+            r2_progress: undefined,
+            r2_speed_bps: undefined,
+            r2_error: snap.error ?? null,
+          }
         })
       )
       if (snap.status === 'r2' || snap.status === 'local') loadFiles()
@@ -139,23 +154,29 @@ export default function Dashboard({ user, onLogout, onUnauthorized }) {
     loadFiles()
   }, [loadJobs, loadFiles])
 
-  useJobStream(applyProgress, applyStoryboard, applyR2, applyMediaInfo, applyLibrary, onReconnect)
+  useJobStream(applyProgress, applyStoryboard, applyR2, applyMediaInfo, applyLibrary, onReconnect, setStreamUp)
 
   // Fallback for a dropped stream: while any file waits for or is uploading
   // to R2, refresh the list now and then so its badge can't get stuck.
   const r2Busy = files.some((f) => f.storage_location === 'queued' || f.storage_location === 'uploading')
   useEffect(() => {
-    if (!r2Busy) return undefined
+    if (!r2Busy || streamUp) return undefined
     const timer = setInterval(loadFiles, POLL_MS * 2)
     return () => clearInterval(timer)
-  }, [r2Busy, loadFiles])
+  }, [r2Busy, streamUp, loadFiles])
 
+  // Load once on mount.
   useEffect(() => {
     loadJobs()
     loadFiles()
+  }, [loadJobs, loadFiles])
+
+  // Fallback for a dropped stream: poll the job list.
+  useEffect(() => {
+    if (streamUp) return undefined
     const timer = setInterval(loadJobs, POLL_MS)
     return () => clearInterval(timer)
-  }, [loadJobs, loadFiles])
+  }, [streamUp, loadJobs])
 
   return (
     <main className="app">

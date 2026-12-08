@@ -8,7 +8,7 @@ import {
   queueToR2,
   thumbnailUrl,
 } from '../api/client'
-import { formatBytes, formatDate, formatDuration, summarizeSkipped } from '../utils/format'
+import { formatBytes, formatDate, formatDuration, formatSpeed, summarizeSkipped } from '../utils/format'
 import MediaPlayer from './MediaPlayer'
 
 const PREVIEWABLE = /^(video|audio|image)\//
@@ -56,7 +56,13 @@ function storageBadge(f) {
     case 'queued':
       return { cls: 'st-uploading', text: 'Waiting for R2' }
     case 'uploading':
-      return { cls: 'st-uploading', text: `Uploading to R2 ${f.r2_progress || 0}%`, title: f.r2_error || undefined }
+      return {
+        cls: 'st-uploading',
+        text: `Uploading to R2 ${Number(f.r2_progress || 0).toFixed(1)}%${
+          formatSpeed(f.r2_speed_bps) ? ` · ${formatSpeed(f.r2_speed_bps)}` : ''
+        }`,
+        title: f.r2_error || undefined,
+      }
     case 'r2':
       return f.r2_keep_local
         ? { cls: 'st-r2', text: 'R2 + local copy' }
