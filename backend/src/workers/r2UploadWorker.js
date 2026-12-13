@@ -27,6 +27,10 @@ const { guessMime } = require('../utils/mimeGuess');
 // storyboardService also promotes the job the moment the storyboard finishes.
 const STORYBOARD_WAIT_MS = 60 * 1000;
 
+// Upload progress events: at most this often, like downloadService.js.
+const EVENT_INTERVAL_MS = 500;
+const SPEED_WINDOW_MS = 5000; // sliding window for the reported speed
+
 let shuttingDown = false;
 const running = new Map(); // fileId -> AbortController
 
@@ -66,9 +70,9 @@ async function upload(bullJob, token) {
     throw new DelayedError();
   }
 
-  const push = (status, progress, error = null) =>
+  const push = (status, progress, error = null, extra = {}) =>
     bullJob
-      .updateProgress({ file_id: file.id, user_id: file.user_id, status, progress, error })
+      .updateProgress({ file_id: file.id, user_id: file.user_id, status, progress, error, ...extra })
       .catch(() => {});
 
   const localPath = storage.filePath(file.stored_name);
@@ -97,16 +101,28 @@ async function upload(bullJob, token) {
   running.set(file.id, controller);
   const started = Date.now();
   try {
-    let lastPct = 0;
+    // The SDK reports once per finished part (R2_PART_SIZE_MB), not per byte:
+    // checked in @aws-sdk/lib-storage 3.1184.0 on Node. Report one decimal, at
+    // most every EVENT_INTERVAL_MS, with the speed over a sliding window.
+    // Capped at 99.9: only the final push('r2', 100) says 100.
+    let lastEvent = 0;
+    const samples = [{ at: started, bytes: 0 }];
+    const speedBps = (loaded, now) => {
+      samples.push({ at: now, bytes: loaded });
+      while (samples.length > 1 && now - samples[0].at > SPEED_WINDOW_MS) samples.shift();
+      const span = now - samples[0].at;
+      return span > 250 ? Math.max(0, Math.round(((loaded - samples[0].bytes) / span) * 1000)) : 0;
+    };
     await r2.uploadFile(localPath, key, {
       contentType: guessMime(file.mime_type, file.original_name) || 'application/octet-stream',
       abortController: controller,
       onProgress: (loaded, total) => {
-        const pct = total ? Math.min(99, Math.floor((loaded / total) * 100)) : 0;
-        if (pct > lastPct) {
-          lastPct = pct;
-          push('uploading', pct);
-        }
+        const now = Date.now();
+        const speed = speedBps(loaded, now);
+        if (now - lastEvent < EVENT_INTERVAL_MS) return;
+        lastEvent = now;
+        const pct = total ? Math.min(99.9, Math.round((loaded / total) * 1000) / 10) : 0;
+        push('uploading', pct, null, { bytes_uploaded: loaded, bytes_total: total, speed_bps: speed });
       },
     });
   } finally {
