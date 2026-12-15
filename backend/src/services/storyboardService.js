@@ -167,10 +167,76 @@ async function passthroughArgs() {
  *  - exact: decode every frame (deblocking skipped - invisible at 160x90),
  *           for files with sparse keyframes, where fast mode would repeat tiles.
  */
-async function generateSheets(file, dir, { mode, interval, duration, onPercent }) {
+async function generateSheets(file, dir, { mode, interval, duration, onPercent, onRestart }) {
   const passthrough = await passthroughArgs();
+  const removeTiles = async () => {
+    for (const name of await fs.promises.readdir(dir)) {
+      if (name.startsWith('f_')) await fs.promises.unlink(path.join(dir, name));
+    }
+  };
+  const countTiles = async () =>
+    (await fs.promises.readdir(dir)).filter((n) => /^f_\d{5}\.jpg$/.test(n)).length;
 
-  // 1. Tiles. High JPEG quality: they are re-encoded once more in step 2.
+  // 1. Tiles. Fast mode trusts the container's keyframe flags; some encodes
+  // flag frames the decoder doesn't treat as keyframes, so -skip_frame nokey
+  // yields almost nothing (or nothing, and FFmpeg then fails opening the
+  // encoder). Then the whole video is done again in exact mode.
+  let usedMode = mode;
+  if (mode === 'fast') {
+    const wanted = Math.max(1, Math.floor(duration / interval));
+    let fastFrames = 0;
+    let fastError = null;
+    try {
+      await makeTiles(file, dir, { mode, interval, duration, onPercent, passthrough });
+      fastFrames = await countTiles();
+    } catch (err) {
+      if (shuttingDown) throw err;
+      fastError = err;
+    }
+    if (fastError || fastFrames < wanted * 0.9) {
+      console.warn(
+        `Storyboard: fast mode gave ${fastFrames}/${wanted} frames` +
+          `${fastError ? ` (${fastError.message.slice(0, 200)})` : ''}; retrying in exact mode`
+      );
+      await removeTiles();
+      onRestart?.();
+      usedMode = 'exact';
+      await makeTiles(file, dir, { mode: usedMode, interval, duration, onPercent, passthrough });
+    }
+  } else {
+    await makeTiles(file, dir, { mode, interval, duration, onPercent, passthrough });
+  }
+
+  const frames = await countTiles();
+  if (frames === 0) throw new StoryboardError('FFmpeg produced no images');
+
+  // 2. Sheets of 10x10 tiles (the last one padded with black).
+  await run(
+    env.hls.ffmpegPath,
+    [
+      '-hide_banner', '-loglevel', 'error', '-nostats',
+      '-framerate', '1',
+      '-start_number', '0',
+      '-i', path.join(dir, 'f_%05d.jpg'),
+      '-vf', `tile=${COLUMNS}x${ROWS}`,
+      ...passthrough,
+      '-q:v', '5',
+      '-start_number', '0',
+      '-y',
+      path.join(dir, 'sb_%03d.jpg'),
+    ],
+    { lowPriority: true }
+  );
+  onPercent(99);
+
+  // The tiles are inside the sheets now.
+  await removeTiles();
+  return { frames, mode: usedMode };
+}
+
+/** Step 1 of generateSheets: one letterboxed tile image per `interval` seconds. */
+async function makeTiles(file, dir, { mode, interval, duration, onPercent, passthrough }) {
+  // High JPEG quality: they are re-encoded once more in step 2.
   const filter = [
     `fps=1/${interval}`,
     `scale=${TILE_WIDTH}:${TILE_HEIGHT}:force_original_aspect_ratio=decrease`,
@@ -202,34 +268,6 @@ async function generateSheets(file, dir, { mode, interval, duration, onPercent }
       },
     }
   );
-
-  const frames = (await fs.promises.readdir(dir)).filter((n) => /^f_\d{5}\.jpg$/.test(n)).length;
-  if (frames === 0) throw new StoryboardError('FFmpeg produced no images');
-
-  // 2. Sheets of 10x10 tiles (the last one padded with black).
-  await run(
-    env.hls.ffmpegPath,
-    [
-      '-hide_banner', '-loglevel', 'error', '-nostats',
-      '-framerate', '1',
-      '-start_number', '0',
-      '-i', path.join(dir, 'f_%05d.jpg'),
-      '-vf', `tile=${COLUMNS}x${ROWS}`,
-      ...passthrough,
-      '-q:v', '5',
-      '-start_number', '0',
-      '-y',
-      path.join(dir, 'sb_%03d.jpg'),
-    ],
-    { lowPriority: true }
-  );
-  onPercent(99);
-
-  // The tiles are inside the sheets now.
-  for (const name of await fs.promises.readdir(dir)) {
-    if (name.startsWith('f_')) await fs.promises.unlink(path.join(dir, name));
-  }
-  return frames;
 }
 
 // ------------------------------------------------------------------ source
@@ -375,7 +413,7 @@ async function generate(fileId, report) {
     const duration = await probeDuration(source);
     const interval = duration < SHORT_VIDEO_SEC ? SHORT_INTERVAL_SEC : INTERVAL_SEC;
     const gap = await averageKeyframeGap(source);
-    const mode = gap <= interval ? 'fast' : 'exact';
+    let mode = gap <= interval ? 'fast' : 'exact';
 
     // Live progress on every whole percent; the database only every 5%.
     let lastPushed = 0;
@@ -390,7 +428,17 @@ async function generate(fileId, report) {
       }
     };
 
-    const count = await generateSheets(source, tmp, { mode, interval, duration, onPercent });
+    // Fast mode fell back to exact: progress starts over from 0.
+    const onRestart = () => {
+      lastPushed = 0;
+      lastSaved = 0;
+      push('processing', 0);
+      setStatus(file.id, 'processing', 0).catch(() => {});
+    };
+
+    const built = await generateSheets(source, tmp, { mode, interval, duration, onPercent, onRestart });
+    const count = built.frames;
+    mode = built.mode;
     await cleanupSource(); // FFmpeg is done with it: free the space before uploading
 
     const sheets = (await fs.promises.readdir(tmp)).filter((n) => /^sb_\d{3}\.jpg$/.test(n)).length;
