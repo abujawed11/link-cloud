@@ -59,6 +59,7 @@ async function purge(file, { notify = true } = {}) {
   await storage.removeFile(row.stored_name);
   await storage.removeStoryboard(row.id).catch(() => {});
   await storage.removeThumbnail(row.id).catch(() => {});
+  await storage.removeSubtitles(row.id).catch(() => {});
   await pool.query('DELETE FROM files WHERE id = ?', [row.id]);
   if (notify) notifyDeleted([row]);
   return { id: row.id, user_id: row.user_id };

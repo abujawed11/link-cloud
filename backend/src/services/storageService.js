@@ -174,6 +174,25 @@ async function removeThumbnail(fileId) {
   await fs.promises.rm(`${thumbnailPath(fileId)}.tmp`, { force: true });
 }
 
+// External subtitle files of one video (see controllers/subtitleController.js):
+// <id>.<format>, keyed by numeric ids only, in a dot-prefixed folder like .thumbnails.
+function subtitleDir(fileId) {
+  const id = Number(fileId);
+  if (!Number.isInteger(id) || id <= 0) throw new Error('Invalid file id');
+  return path.join(storageRoot, '.subtitles', String(id));
+}
+
+function subtitlePath(fileId, subtitleId, format) {
+  const id = Number(subtitleId);
+  if (!Number.isInteger(id) || id <= 0) throw new Error('Invalid subtitle id');
+  if (!/^[a-z]{2,4}$/.test(String(format))) throw new Error('Invalid subtitle format');
+  return path.join(subtitleDir(fileId), `${id}.${format}`);
+}
+
+async function removeSubtitles(fileId) {
+  await fs.promises.rm(subtitleDir(fileId), { recursive: true, force: true });
+}
+
 // R2 (see services/r2Service.js). A file's bytes are on R2 only once the
 // upload is verified; 'queued' and 'uploading' rows are still served locally.
 function isOnR2(file) {
@@ -214,6 +233,9 @@ module.exports = {
   thumbnailPath,
   removeThumbnail,
   removeStoryboard,
+  subtitleDir,
+  subtitlePath,
+  removeSubtitles,
   isOnR2,
   newR2Key,
 };

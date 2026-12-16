@@ -1,4 +1,6 @@
-const router = require('express').Router();
+const express = require('express');
+const router = express.Router();
+const subtitles = require('../controllers/subtitleController');
 const c = require('../controllers/fileController');
 const share = require('../controllers/shareController');
 const state = require('../controllers/stateController');
@@ -35,6 +37,19 @@ router.post('/r2/bulk', requireAuth, r2Limiter, r2.queueBulk);
 router.post('/r2/all-local', requireAuth, r2Limiter, r2.queueAllLocal);
 router.post('/:id/r2', requireAuth, r2Limiter, r2.queueOne);
 router.delete('/:id/local', requireAuth, r2Limiter, r2.deleteLocal);
+
+// External subtitle files, shared by every device (controllers/subtitleController.js).
+// "selected" before /:subId so it is never read as an id.
+router.get('/:id/subtitles', requireAuth, subtitles.list);
+router.post(
+  '/:id/subtitles',
+  requireAuth,
+  express.raw({ type: () => true, limit: subtitles.MAX_BYTES }),
+  subtitles.upload
+);
+router.put('/:id/subtitles/selected', requireAuth, subtitles.select);
+router.get('/:id/subtitles/:subId', requireAuth, subtitles.download);
+router.delete('/:id/subtitles/:subId', requireAuth, subtitles.remove);
 
 router.get('/:id/download', requireAuth, c.download);
 // Accepts ?token= as well as the cookie - see requireAuthQueryOrCookie's
