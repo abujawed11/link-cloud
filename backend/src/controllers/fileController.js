@@ -10,6 +10,9 @@ const libraryEvents = require('../services/libraryEvents');
 const httpError = (status, message) => Object.assign(new Error(message), { status });
 
 const MAX_DISPLAY_NAME = 200;
+const MAX_SERIES_NAME = 200;
+const MAX_SEASON = 999;
+const MAX_EPISODE = 9999;
 const MAX_BULK_IDS = 500;
 const MAX_LIST_IDS = 200;
 
@@ -26,7 +29,7 @@ async function findOwned(id, userId, { trashed = false } = {}) {
 }
 
 const PUBLIC_COLUMNS =
-  'id, original_name, display_name, size_bytes, mime_type, source_url, created_at, ' +
+  'id, original_name, display_name, series_name, series_season, series_episode, size_bytes, mime_type, source_url, created_at, ' +
   'storyboard_status, storyboard_progress, storyboard_error, ' +
   'storage_location, r2_error, r2_keep_local, ' +
   'media_status, media_error, media_info, duration_ms, thumb_generated_at';
@@ -132,6 +135,67 @@ exports.rename = async (req, res) => {
   const [rows] = await pool.query(`SELECT ${PUBLIC_COLUMNS} FROM files WHERE id = ?`, [file.id]);
   res.json({ file: { ...toPublic(rows[0]), state: await state.loadState(file.id) } });
 };
+
+// POST /api/files/series  { items: [{ id, series_name, series_season?, series_episode? }] }
+// Puts files into a show by hand, or takes them out (migrations/010):
+//   series_name: null = automatic (apps read it from the file name),
+//                ''   = not part of any show, text = in this show.
+//   series_season / series_episode: whole numbers, or null = from the file
+//                name. Ignored (stored as null) unless series_name is text.
+// All items are checked before anything is saved. Files that aren't the
+// user's or are in the Trash are skipped; the answer has the saved files.
+exports.setSeries = async (req, res) => {
+  const items = req.body && req.body.items;
+  if (!Array.isArray(items) || items.length === 0) throw httpError(400, 'items must be a non-empty array');
+  if (items.length > MAX_BULK_IDS) throw httpError(400, `At most ${MAX_BULK_IDS} items at a time`);
+
+  const byId = new Map();
+  for (const item of items) {
+    const id = Number(item && item.id);
+    if (!Number.isSafeInteger(id) || id <= 0) throw httpError(400, 'Each item needs a positive integer id');
+    if (!('series_name' in item)) throw httpError(400, 'Each item needs series_name (null, "" or a name)');
+
+    let name = item.series_name;
+    if (name !== null) {
+      if (typeof name !== 'string') throw httpError(400, 'series_name must be a string or null');
+      name = name.replace(/[\u0000-\u001f\u007f]/g, '').trim();
+      if (name.length > MAX_SERIES_NAME) throw httpError(400, `Series name is too long (max ${MAX_SERIES_NAME} characters)`);
+    }
+    const named = typeof name === 'string' && name.length > 0;
+    const season = named ? wholeNumber(item.series_season, 'series_season', MAX_SEASON) : null;
+    const episode = named ? wholeNumber(item.series_episode, 'series_episode', MAX_EPISODE) : null;
+    byId.set(id, [name, season, episode]);
+  }
+
+  const [rows] = await pool.query(
+    'SELECT id FROM files WHERE user_id = ? AND deleted_at IS NULL AND id IN (?)',
+    [req.user.id, [...byId.keys()]]
+  );
+  const ids = rows.map((r) => r.id);
+  for (const id of ids) {
+    const [name, season, episode] = byId.get(id);
+    await pool.query(
+      'UPDATE files SET series_name = ?, series_season = ?, series_episode = ? WHERE id = ?',
+      [name, season, episode, id]
+    );
+  }
+  if (ids.length > 0) {
+    libraryEvents.publish({ user_id: req.user.id, type: 'updated', file_ids: ids, reason: 'series' });
+  }
+
+  const [files] = ids.length
+    ? await pool.query(`SELECT ${PUBLIC_COLUMNS} FROM files WHERE id IN (?)`, [ids])
+    : [[]];
+  res.json({ files: files.map(toPublic) });
+};
+
+// null/undefined -> null; otherwise a whole number in 0..max, or a 400.
+function wholeNumber(value, field, max) {
+  if (value === null || value === undefined) return null;
+  const n = Number(value);
+  if (!Number.isInteger(n) || n < 0 || n > max) throw httpError(400, `${field} must be a whole number from 0 to ${max}, or null`);
+  return n;
+}
 
 // DELETE /api/files/:id             -> move to Trash
 // DELETE /api/files/:id?permanent=1 -> delete for good (from the library or from the Trash)

@@ -17,6 +17,8 @@ router.get('/', requireAuth, c.list);
 router.get('/trash', requireAuth, c.listTrash);
 router.delete('/trash', requireAuth, c.emptyTrash);
 router.post('/bulk', requireAuth, c.bulk);
+// Shows set by hand (migrations/010). Fixed path before /:id too.
+router.post('/series', requireAuth, c.setSeries);
 
 // Seek-bar preview thumbnails ("storyboards"). Fixed paths before /:id too.
 router.get('/storyboards/active', requireAuth, storyboard.active);

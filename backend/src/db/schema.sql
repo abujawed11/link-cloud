@@ -15,6 +15,10 @@ CREATE TABLE IF NOT EXISTS files (
   original_name VARCHAR(512) NOT NULL,
   -- Name shown in the apps and used for downloads; NULL = original_name (see migrations/004).
   display_name VARCHAR(512) NULL,
+  -- Show set by hand (see migrations/010): NULL = from the name, '' = not in any show.
+  series_name VARCHAR(200) NULL,
+  series_season SMALLINT UNSIGNED NULL,
+  series_episode SMALLINT UNSIGNED NULL,
   stored_name VARCHAR(255) NOT NULL UNIQUE,
   -- Where the bytes live (see migrations/007): 'local' = STORAGE_DIR/<stored_name>,
   -- 'queued' = local, waiting for its R2 upload, 'uploading' = still served
