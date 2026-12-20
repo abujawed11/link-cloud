@@ -4,6 +4,7 @@ import UrlForm from '../components/UrlForm'
 import UploadPanel from '../components/UploadPanel'
 import JobList from '../components/JobList'
 import FileList from '../components/FileList'
+import TrashPanel from '../components/TrashPanel'
 import UsageBar from '../components/UsageBar'
 import StoragePanel from '../components/StoragePanel'
 import useJobStream from '../hooks/useJobStream'
@@ -18,6 +19,9 @@ export default function Dashboard({ user, onLogout, onUnauthorized }) {
   const [files, setFiles] = useState([])
   const [usage, setUsage] = useState(null)
   const [r2Summary, setR2Summary] = useState(null)
+  // Bumped on each file-list reload, so the Trash panel reloads with it
+  // (a file trashed or restored here or in another app).
+  const [trashKey, setTrashKey] = useState(0)
   // False until the first `hello` from a server that sends visible pings.
   const [streamUp, setStreamUp] = useState(false)
   const doneCount = useRef(0)
@@ -34,6 +38,7 @@ export default function Dashboard({ user, onLogout, onUnauthorized }) {
   const loadFiles = useCallback(async () => {
     try {
       setFiles((await api('/files')).files)
+      setTrashKey((k) => k + 1)
       setUsage(await api('/jobs/usage'))
       loadSummary()
     } catch (err) {
@@ -201,6 +206,7 @@ export default function Dashboard({ user, onLogout, onUnauthorized }) {
         r2Configured={!!r2Summary?.r2_configured}
         onStorageChanged={loadFiles}
       />
+      <TrashPanel refreshKey={trashKey} onChanged={loadFiles} />
     </main>
   )
 }

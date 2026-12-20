@@ -8,7 +8,7 @@ import {
   queueToR2,
   thumbnailUrl,
 } from '../api/client'
-import { formatBytes, formatDate, formatDuration, formatSpeed, summarizeSkipped } from '../utils/format'
+import { fileName, formatBytes, formatDate, formatDuration, formatSpeed, summarizeSkipped } from '../utils/format'
 import MediaPlayer from './MediaPlayer'
 
 const PREVIEWABLE = /^(video|audio|image)\//
@@ -110,9 +110,9 @@ export default function FileList({ files, onChanged, onFileUpdated, r2Configured
 
   const remove = (file) =>
     run(async () => {
-      // DELETE moves the file to the Trash (restorable from the Windows app);
-      // it is deleted for good after 30 days.
-      if (!window.confirm(`Move "${file.display_name || file.original_name}" to the Trash?
+      // DELETE moves the file to the Trash (restorable from the Trash panel
+      // or the Windows app); it is deleted for good after 30 days.
+      if (!window.confirm(`Move "${fileName(file)}" to the Trash?
 
 It will be permanently deleted after 30 days.`)) return
       await api(`/files/${file.id}`, { method: 'DELETE' })
@@ -147,7 +147,7 @@ It will be permanently deleted after 30 days.`)) return
 
   const dropLocal = (file) =>
     run(async () => {
-      if (!window.confirm(`Delete the server-disk copy of "${file.display_name || file.original_name}"?
+      if (!window.confirm(`Delete the server-disk copy of "${fileName(file)}"?
 
 The file stays on R2 and keeps working. This only frees space on the server.`)) return
       await deleteLocalCopy(file.id)
@@ -228,12 +228,12 @@ Each one is uploaded and checked, then its copy on the server disk is deleted.`)
                       className="item-check"
                       checked={selected.has(f.id)}
                       onChange={() => toggle(f.id)}
-                      aria-label={`Select ${f.original_name}`}
+                      aria-label={`Select ${fileName(f)}`}
                     />
                   )}
                   <Thumbnail file={f} />
-                  <span className="url" title={f.original_name}>
-                    {f.original_name}
+                  <span className="url" title={f.display_name ? `${f.display_name}\n(file: ${f.original_name})` : f.original_name}>
+                    {fileName(f)}
                   </span>
                   <span className="actions">
                     {PREVIEWABLE.test(f.mime_type || '') && (

@@ -1,3 +1,8 @@
+/** The name to show: the one the user gave it (rename), else the original file name. */
+export function fileName(file) {
+  return file.display_name || file.original_name
+}
+
 export function formatBytes(bytes) {
   const n = Number(bytes)
   if (!n) return '0 B'

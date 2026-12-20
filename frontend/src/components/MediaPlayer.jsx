@@ -1,5 +1,6 @@
 import { useEffect, useRef } from 'react'
 import VideoPlayer from './VideoPlayer'
+import { fileName } from '../utils/format'
 
 export default function MediaPlayer({ file, onClose }) {
   const overlayRef = useRef(null)
@@ -28,8 +29,8 @@ export default function MediaPlayer({ file, onClose }) {
     <div className="player-overlay" ref={overlayRef} onClick={onOverlayClick}>
       <div className="player-box">
         <div className="player-header">
-          <span className="player-title" title={file.original_name}>
-            {file.original_name}
+          <span className="player-title" title={fileName(file)}>
+            {fileName(file)}
           </span>
           <div className="player-header-actions">
             <a className="btn" href={`/api/files/${file.id}/download`}>
@@ -54,7 +55,7 @@ export default function MediaPlayer({ file, onClose }) {
               Your browser does not support audio playback.
             </audio>
           )}
-          {isImage && <img className="player-media" src={src} alt={file.original_name} />}
+          {isImage && <img className="player-media" src={src} alt={fileName(file)} />}
           {!isVideo && !isAudio && !isImage && (
             <p className="muted">This file type can't be previewed. Use Download instead.</p>
           )}

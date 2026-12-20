@@ -49,6 +49,30 @@ export const thumbnailUrl = (file) =>
     ? `/api/files/${file.id}/thumbnail?v=${encodeURIComponent(file.thumb_generated_at)}`
     : null
 
+// ───── Trash ─────
+// DELETE /files/:id moves a file to the Trash; the server deletes it for
+// good after retention_days.
+
+/** { files: [... with deleted_at, purge_at], retention_days } */
+export async function getTrash() {
+  return api('/files/trash')
+}
+
+/** Puts a file back in the library. Returns the file. */
+export async function restoreFile(fileId) {
+  return (await api(`/files/${fileId}/restore`, { method: 'POST' })).file
+}
+
+/** Deletes one file for good (from the library or the Trash). */
+export async function deleteForever(fileId) {
+  return api(`/files/${fileId}?permanent=1`, { method: 'DELETE' })
+}
+
+/** Deletes everything in the Trash for good. Returns how many files were deleted. */
+export async function emptyTrash() {
+  return (await api('/files/trash', { method: 'DELETE' })).deleted
+}
+
 // ───── Cloudflare R2 storage ─────
 // See R2_PLAN.md. Move = upload, verify, delete the local copy;
 // Copy = upload, verify, keep the local copy. The worker does the upload;
