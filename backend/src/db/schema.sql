@@ -69,7 +69,8 @@ CREATE TABLE IF NOT EXISTS jobs (
   url TEXT NOT NULL,
   -- Name to save an HLS result under; NULL for plain downloads.
   title VARCHAR(512) NULL,
-  status ENUM('queued','downloading','paused','done','failed','cancelled') NOT NULL DEFAULT 'queued',
+  -- 'processing': a stream's pieces are all downloaded and being joined / remuxed (migrations/011).
+  status ENUM('queued','downloading','processing','paused','done','failed','cancelled') NOT NULL DEFAULT 'queued',
   progress TINYINT UNSIGNED NOT NULL DEFAULT 0,
   bytes_downloaded BIGINT UNSIGNED NOT NULL DEFAULT 0,
   bytes_total BIGINT UNSIGNED NULL,

@@ -142,7 +142,9 @@ const mapKey = (map) => (map ? `${map.uri}#${map.range ? `${map.range.offset}:${
 
 /**
  * Downloads one track's pieces into `<dir>/<name>/`, skipping pieces a previous
- * attempt already finished, then joins them into one file and returns its path.
+ * attempt already finished. Returns a function that joins them into one file
+ * and resolves to its path - called later, once every track has downloaded,
+ * so the job can show 'processing' for the whole join + FFmpeg stage.
  */
 async function downloadTrack(track, dir, fetcher, progress, signal) {
   const folder = path.join(dir, track.name);
@@ -219,27 +221,29 @@ async function downloadTrack(track, dir, fetcher, progress, signal) {
   // Each piece is deleted as soon as it's appended, so disk use stays ~1x.
   // (One file handle written chunk by chunk: piping thousands of pieces into a
   // single stream would pile up listeners on it.)
-  const joined = path.join(dir, `${track.name}.${track.media.isFragmentedMp4 ? 'mp4' : 'ts'}`);
-  const out = await fs.promises.open(joined, 'w');
-  const append = async (file) => {
-    for await (const chunk of fs.createReadStream(file)) await out.write(chunk);
-  };
-  try {
-    let currentMap = null;
-    for (let i = 0; i < segments.length; i += 1) {
-      if (signal.aborted) throw signal.reason;
-      const key = mapKey(segments[i].map);
-      if (segments[i].map && key !== currentMap) {
-        await append(maps.get(key));
-        currentMap = key;
+  return async function join() {
+    const joined = path.join(dir, `${track.name}.${track.media.isFragmentedMp4 ? 'mp4' : 'ts'}`);
+    const out = await fs.promises.open(joined, 'w');
+    const append = async (file) => {
+      for await (const chunk of fs.createReadStream(file)) await out.write(chunk);
+    };
+    try {
+      let currentMap = null;
+      for (let i = 0; i < segments.length; i += 1) {
+        if (signal.aborted) throw signal.reason;
+        const key = mapKey(segments[i].map);
+        if (segments[i].map && key !== currentMap) {
+          await append(maps.get(key));
+          currentMap = key;
+        }
+        await append(pieceFile(i));
+        await fs.promises.unlink(pieceFile(i));
       }
-      await append(pieceFile(i));
-      await fs.promises.unlink(pieceFile(i));
+    } finally {
+      await out.close();
     }
-  } finally {
-    await out.close();
-  }
-  return joined;
+    return joined;
+  };
 }
 
 // ---------------------------------------------------------------- ffmpeg
@@ -436,12 +440,28 @@ async function run(job, reporter = { progress() {} }) {
         .catch(() => {});
     }, DISK_RECHECK_MS);
 
-    const joinedFiles = [];
+    const joiners = [];
     for (const track of tracks) {
-      joinedFiles.push(await downloadTrack(track, dir, fetcher, progress, signal));
+      joiners.push(await downloadTrack(track, dir, fetcher, progress, signal));
     }
     clearInterval(diskTimer);
     diskTimer = null;
+
+    // Everything is downloaded; joining the pieces and FFmpeg can take a while
+    // on a big stream, so say so instead of leaving the bar frozen at ~99%.
+    await updateJob(job.id, { status: 'processing', progress: 100, bytes_downloaded: received, bytes_total: received });
+    report({
+      id: job.id,
+      user_id: job.user_id,
+      status: 'processing',
+      progress: 100,
+      bytes_downloaded: received,
+      bytes_total: received,
+      speed_bps: null,
+    });
+
+    const joinedFiles = [];
+    for (const join of joiners) joinedFiles.push(await join());
 
     // Copying into .mp4 briefly needs about as much room again.
     const joinedBytes = (await Promise.all(joinedFiles.map((f) => fs.promises.stat(f)))).reduce((n, s) => n + s.size, 0);

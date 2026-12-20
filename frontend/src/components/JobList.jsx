@@ -7,7 +7,9 @@ const CLEARABLE = ['done', 'failed', 'cancelled']
 function JobRow({ job, onChanged }) {
   const [busy, setBusy] = useState(false)
   const [actionError, setActionError] = useState('')
-  const live = job.status === 'downloading' || job.status === 'queued'
+  // 'processing': a stream is fully downloaded and being joined into one .mp4.
+  const processing = job.status === 'processing'
+  const live = job.status === 'downloading' || job.status === 'queued' || processing
   // Streams sent from AJBrowser: shown by their title, can't be paused, and
   // can't be retried here (their links expire - send them again instead).
   const isStream = job.kind === 'hls'
@@ -73,12 +75,13 @@ function JobRow({ job, onChanged }) {
       {showProgress && (
         <div className="progress">
           <div
-            className={`bar ${job.status === 'downloading' && !job.bytes_total ? 'bar-indeterminate' : ''} ${job.status === 'paused' ? 'bar-paused' : ''}`}
+            className={`bar ${(job.status === 'downloading' && !job.bytes_total) || processing ? 'bar-indeterminate' : ''} ${job.status === 'paused' ? 'bar-paused' : ''}`}
             style={{ width: `${pct}%` }}
           />
           <span className="progress-text">
             {formatBytes(job.bytes_downloaded)}
-            {job.bytes_total ? ` / ${formatBytes(job.bytes_total)} (${pct}%)` : ''}
+            {job.bytes_total && !processing ? ` / ${formatBytes(job.bytes_total)} (${pct}%)` : ''}
+            {processing ? ' · downloaded, merging into one video…' : ''}
             {job.status === 'downloading' && speed ? ` · ${speed}` : ''}
             {job.status === 'downloading' && eta ? ` · ${eta} left` : ''}
             {job.status === 'paused' ? ' · paused' : ''}

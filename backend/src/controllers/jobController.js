@@ -104,7 +104,7 @@ exports.cancel = async (req, res) => {
   ]);
   const job = rows[0];
   if (!job) throw httpError(404, 'Job not found');
-  if (!['queued', 'downloading', 'paused'].includes(job.status)) {
+  if (!['queued', 'downloading', 'processing', 'paused'].includes(job.status)) {
     throw httpError(409, `Job is already ${job.status}`);
   }
 

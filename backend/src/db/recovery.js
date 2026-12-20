@@ -12,7 +12,7 @@ const jobSecrets = require('../services/jobSecrets');
 // So: reconcile against the queue instead of blindly failing every such row.
 async function recoverOrphanedJobs() {
   const [rows] = await pool.query(
-    "SELECT id FROM jobs WHERE status IN ('queued', 'downloading')"
+    "SELECT id FROM jobs WHERE status IN ('queued', 'downloading', 'processing')"
   );
 
   let orphaned = 0;

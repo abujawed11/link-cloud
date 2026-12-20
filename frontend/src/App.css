@@ -261,6 +261,10 @@ button.link {
   background: var(--muted, #888);
   color: #fff;
 }
+.badge.processing {
+  background: var(--accent);
+  color: #fff;
+}
 .badge.paused {
   background: #b08900;
   color: #fff;
